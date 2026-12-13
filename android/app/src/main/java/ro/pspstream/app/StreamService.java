@@ -40,7 +40,6 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
 
     static final String PREFS = "settings";
     static final String PREF_QUALITY = "quality";
-    static final String PREF_POCKET = "pocket_auto";
     static final String PREF_REDUCED = "reduced_size";
     static final int DEFAULT_QUALITY = 45;
 
@@ -206,8 +205,7 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
     public void onClientChanged(String address) {
         pspAddress = address;
         main.post(() -> {
-            boolean auto = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_POCKET, true);
-            if (address != null && auto) showPocket();
+            // pocket mode is switched on from the notification; it ends when the PSP leaves
             if (address == null) hidePocket();
             updateNotification();
         });

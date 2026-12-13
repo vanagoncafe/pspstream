@@ -14,6 +14,7 @@
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
 #include <pspge.h>
+#include <pspjpeg.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -26,7 +27,7 @@
 
 PSP_MODULE_INFO("PSPStream", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
-PSP_HEAP_SIZE_KB(8192);
+PSP_HEAP_SIZE_KB(6144);
 
 #define SCR_W 480
 #define SCR_H 272
@@ -54,7 +55,8 @@ static uint8_t *g_vram;                      /* cached VRAM address */
 static char g_cfg_path[256] = "pspstream.cfg";
 
 static uint8_t g_frame[STREAM_MAX_FRAME] __attribute__((aligned(64)));
-static uint32_t g_small[BUF_W * SCR_H] __attribute__((aligned(64)));   /* reduced pictures */
+static uint32_t g_small[BUF_W * SCR_H] __attribute__((aligned(64)));   /* software check / reduced */
+static uint32_t g_hw_buf[BUF_W * SCR_H] __attribute__((aligned(64)));  /* hardware decoder output */
 
 /* ------------------------------------------------------------ system */
 
@@ -86,36 +88,44 @@ static uint32_t now_us(void)
 
 /* ------------------------------------------------------------ display */
 
-static int g_back = 1;
-static uint32_t g_swap_t = 0;
+#define NUM_FB 3
+
+static int g_shown = 0;                  /* buffer most recently handed to the display */
+static int g_drawing = 1;
+static uint32_t g_swap_t = 0, g_swap_prev_t = 0;
 
 static uint32_t *fb_cached(int i)
 {
     return (uint32_t *)(g_vram + i * FB_BYTES);
 }
 
-/* Returns the hidden buffer to draw into. */
+/*
+ * Returns a hidden buffer to draw into. With three buffers, the one we draw
+ * into was replaced on screen one swap ago; it is free once a vertical blank
+ * has passed since then, which is almost always the case.
+ */
 static uint32_t *frame_begin(void)
 {
-    /* the buffer must have left the screen (the swap happens at vblank) */
-    if (now_us() - g_swap_t < 17000u) sceDisplayWaitVblankStart();
-    return fb_cached(g_back);
+    g_drawing = (g_shown + 1) % NUM_FB;
+    if (now_us() - g_swap_prev_t < 17000u) sceDisplayWaitVblankStart();
+    return fb_cached(g_drawing);
 }
 
 /* Shows what was drawn since frame_begin(). */
 static void frame_end(void)
 {
     sceKernelDcacheWritebackInvalidateAll();
-    sceDisplaySetFrameBuf(g_vram + g_back * FB_BYTES, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888,
+    sceDisplaySetFrameBuf(g_vram + g_drawing * FB_BYTES, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888,
                           PSP_DISPLAY_SETBUF_NEXTFRAME);
+    g_shown = g_drawing;
+    g_swap_prev_t = g_swap_t;
     g_swap_t = now_us();
-    g_back ^= 1;
 }
 
 static void clear_fbs(void)
 {
     sceKernelDcacheWritebackInvalidateAll();
-    memset((void *)((uint32_t)g_vram | 0x40000000), 0, 2 * FB_BYTES);
+    memset((void *)((uint32_t)g_vram | 0x40000000), 0, NUM_FB * FB_BYTES);
 }
 
 /* Waits until one of the buttons in mask is newly pressed. */
@@ -407,6 +417,90 @@ static int input_thread(SceSize args, void *argp)
     return 0;
 }
 
+/* ------------------------------------------------------------ hardware JPEG */
+
+/*
+ * The PSP's Media Engine can decode JPEG much faster than the CPU. Its API
+ * is poorly documented, so on the first picture we decode with both and
+ * compare: if the hardware picture is not right (layout or colours), we
+ * simply keep using our own decoder.
+ */
+static int g_hw = 0;              /* 0 = not tested yet, 1 = in use, -1 = off */
+static int g_hw_inited = 0, g_hw_w = 0, g_hw_h = 0;
+static int g_hw_stride = 0;       /* pixels per row in g_hw_buf */
+static int g_hw_swap = 0;         /* 1 if red and blue come out swapped */
+static int g_hw_fail = 0;
+
+static int hw_prepare(int w, int h)
+{
+    if (!g_hw_inited) {
+        if (sceJpegInitMJpeg() < 0) return -1;
+        g_hw_inited = 1;
+    }
+    if (g_hw_w != w || g_hw_h != h) {
+        if (g_hw_w) sceJpegDeleteMJpeg();
+        g_hw_w = g_hw_h = 0;
+        if (sceJpegCreateMJpeg(w, h) < 0) return -1;
+        g_hw_w = w;
+        g_hw_h = h;
+    }
+    return 0;
+}
+
+static int hw_decode(const uint8_t *data, int len, int w, int h)
+{
+    int r;
+    if (hw_prepare(w, h) < 0) return -1;
+    sceKernelDcacheWritebackInvalidateAll();
+    r = sceJpegDecodeMJpeg((u8 *)data, (SceSize)len, g_hw_buf, 0);
+    sceKernelDcacheWritebackInvalidateAll();
+    return r < 0 ? -1 : 0;
+}
+
+static int px_diff(uint32_t a, uint32_t b)
+{
+    int d = 0, i;
+    for (i = 0; i < 24; i += 8) {
+        int x = (int)((a >> i) & 255) - (int)((b >> i) & 255);
+        d += x < 0 ? -x : x;
+    }
+    return d;
+}
+
+static uint32_t swap_rb(uint32_t p)
+{
+    return (p & 0xFF00FF00u) | ((p >> 16) & 0xFF) | ((p & 0xFF) << 16);
+}
+
+/* Decides on the first picture (and after a size change) whether to use the hardware. */
+static void hw_check(const uint8_t *data, int len, int w, int h)
+{
+    static const int strides[2] = {0, BUF_W};
+    int s, swap;
+    g_hw = -1;
+    memset(g_hw_buf, 0, sizeof(g_hw_buf));
+    if (hw_decode(data, len, w, h) < 0) return;
+    if (jpeg_decode(data, len, g_small, BUF_W, w, h) != JPEG_OK) return;
+    for (s = 0; s < 2; s++) {
+        int stride = strides[s] ? strides[s] : w;
+        for (swap = 0; swap < 2; swap++) {
+            long total = 0;
+            int i;
+            for (i = 0; i < 300; i++) {
+                int x = (i * 37 + 11) % w, y = (i * 53 + 7) % h;
+                uint32_t hwp = g_hw_buf[y * stride + x];
+                total += px_diff(swap ? swap_rb(hwp) : hwp, g_small[y * BUF_W + x]);
+            }
+            if (total / (300 * 3) < 12) {      /* average difference under 12 levels */
+                g_hw = 1;
+                g_hw_stride = stride;
+                g_hw_swap = swap;
+                return;
+            }
+        }
+    }
+}
+
 /* ------------------------------------------------------------ streaming */
 
 /*
@@ -421,7 +515,7 @@ static int play(Stream *s)
     int last_w = -1, last_h = -1, show_stats = 0, errors = 0;
     int fps = 0, kbs = 0, dec_ms = 0, net_ms = 0, frames = 0;
     uint32_t bytes = 0, dec_sum = 0, net_sum = 0, stat_t0 = now_us(), tick_t = 0, prev_buttons = 0;
-    char stats[96] = "";
+    char stats[128] = "";
     SceCtrlData pad;
 
     clear_fbs();
@@ -446,8 +540,8 @@ static int play(Stream *s)
             kbs = (int)(bytes / 1024);
             dec_ms = frames ? (int)(dec_sum / frames / 1000) : 0;
             net_ms = frames ? (int)(net_sum / frames / 1000) : 0;
-            snprintf(stats, sizeof(stats), "%d fps · %d KB/s · decodare %d ms · rețea %d ms%s",
-                     fps, kbs, dec_ms, net_ms, errors ? " · erori" : "");
+            snprintf(stats, sizeof(stats), "%d fps · %d KB/s · decodare %d ms (%s) · rețea %d ms%s",
+                     fps, kbs, dec_ms, g_hw == 1 ? "hardware" : "software", net_ms, errors ? " · erori" : "");
             frames = 0;
             bytes = 0;
             dec_sum = 0;
@@ -468,22 +562,52 @@ static int play(Stream *s)
             last_h = h;
         }
 
+        if (w != g_hw_w || h != g_hw_h) {
+            if (g_hw == 1 || g_hw == 0) g_hw = 0;   /* new size: check again */
+        }
+        if (g_hw == 0) hw_check(s->buf, len, w, h);
+
         {
-            uint32_t *back = frame_begin();
+            uint32_t *back;
+            const uint32_t *pic = NULL;      /* hardware picture, if used */
+            int pic_stride = 0;
+            r = JPEG_OK;
+            if (g_hw == 1) {
+                if (hw_decode(s->buf, len, w, h) == 0) {
+                    pic = g_hw_buf;
+                    pic_stride = g_hw_stride;
+                    g_hw_fail = 0;
+                    if (g_hw_swap) {
+                        int i, n = pic_stride * h;
+                        for (i = 0; i < n; i++) g_hw_buf[i] = swap_rb(g_hw_buf[i]);
+                    }
+                } else if (++g_hw_fail > 10) {
+                    g_hw = -1;                     /* keeps failing: software only */
+                }
+            }
+            back = frame_begin();
             if (w >= SCR_W - 8 || h >= SCR_H - 8) {
-                /* full size: decode straight into the screen buffer */
-                r = jpeg_decode(s->buf, len, back + ((SCR_H - h) / 2) * BUF_W + (SCR_W - w) / 2,
-                                BUF_W, w, h);
+                uint32_t *dst = back + ((SCR_H - h) / 2) * BUF_W + (SCR_W - w) / 2;
+                if (pic) {
+                    int y;
+                    for (y = 0; y < h; y++) memcpy(dst + y * BUF_W, pic + y * pic_stride, (size_t)w * 4);
+                } else {
+                    r = jpeg_decode(s->buf, len, dst, BUF_W, w, h);
+                }
             } else {
-                /* reduced size: decode, then stretch to fill the screen */
+                /* reduced size: stretch to fill the screen */
                 int dw = SCR_W, dh = SCR_W * h / w;
                 if (dh > SCR_H) {
                     dh = SCR_H;
                     dw = SCR_H * w / h;
                 }
-                r = jpeg_decode(s->buf, len, g_small, BUF_W, w, h);
+                if (!pic) {
+                    r = jpeg_decode(s->buf, len, g_small, BUF_W, w, h);
+                    pic = g_small;
+                    pic_stride = BUF_W;
+                }
                 if (r == JPEG_OK)
-                    scale_nearest(g_small, w, h, BUF_W, back + ((SCR_H - dh) / 2) * BUF_W + (SCR_W - dw) / 2,
+                    scale_nearest(pic, w, h, pic_stride, back + ((SCR_H - dh) / 2) * BUF_W + (SCR_W - dw) / 2,
                                   dw, dh, BUF_W);
             }
             if (r != JPEG_OK) {

@@ -1,9 +1,9 @@
 /*
  * PSP Stream loader (EBOOT.PBP).
  *
- * The PSP links a module's network functions when the module is loaded.
- * So this small program loads the network modules first, then loads and
- * starts the real app (pspstream_app.prx, in the same folder).
+ * The PSP links a module's network (and video decoder) functions when the
+ * module is loaded. So this small program loads those modules first, then
+ * loads and starts the real app (pspstream_app.prx, in the same folder).
  */
 #include <pspkernel.h>
 #include <pspdebug.h>
@@ -62,6 +62,9 @@ int main(int argc, char *argv[])
 
     net_common = load_net(PSP_MODULE_NET_COMMON, PSP_NET_MODULE_COMMON);
     net_inet = load_net(PSP_MODULE_NET_INET, PSP_NET_MODULE_INET);
+    /* the video decoder (Media Engine), used for hardware JPEG decoding;
+       if it does not load, the app decodes in software */
+    sceUtilityLoadModule(PSP_MODULE_AV_AVCODEC);
 
     /* the app sits next to this EBOOT.PBP */
     strcpy(path, "ms0:/PSP/GAME/PSPStream/" APP_NAME);

@@ -13,7 +13,7 @@ PSP_FW_VERSION = 660
 
 LIBDIR =
 LDFLAGS =
-LIBS = -lpspnet_apctl -lpspnet_inet -lpspnet -lpsputility -lpsppower -lm
+LIBS = -lpspjpeg -lpspnet_apctl -lpspnet_inet -lpspnet -lpsputility -lpsppower -lm
 
 PSPSDK = $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak

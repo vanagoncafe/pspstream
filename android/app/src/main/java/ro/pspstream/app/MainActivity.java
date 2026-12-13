@@ -49,7 +49,7 @@ public class MainActivity extends Activity {
     // views updated by refresh()
     private TextView codeView, shizukuValue, overlayValue, streamValue, pspValue, speedValue, padValue,
             qualityValue, sizeValue, diagView, startButton;
-    private IosSwitch screenSwitch, pocketSwitch;
+    private IosSwitch screenSwitch;
 
     private volatile String screenInfo = "";
     private volatile boolean screenBusy;
@@ -139,21 +139,16 @@ public class MainActivity extends Activity {
         // settings
         sectionHeader(page, "SETĂRI");
         LinearLayout settings = card(page);
-        pocketSwitch = switchRow(settings, "Mod buzunar automat", (sw, on) -> {
-            prefs.edit().putBoolean(StreamService.PREF_POCKET, on).apply();
-            StreamService s = StreamService.current;
-            if (s != null && s.pspAddress != null) s.setPocket(on);
-        });
-        separator(settings);
         screenSwitch = switchRow(settings, "Ecran 16:9", (sw, on) -> toggleScreen(on));
         separator(settings);
         qualityValue = valueRow(settings, "Calitate imagine", v -> cycleQuality());
         separator(settings);
         sizeValue = valueRow(settings, "Mărime imagine", v -> toggleSize());
-        footnote(page, "Mod buzunar: cât timp PSP-ul e conectat, ecranul telefonului devine negru și ignoră "
-                + "atingerile. Îl oprești din notificare. Ecran 16:9 face jocul să umple ecranul PSP-ului; "
-                + "pornește-l înainte să deschizi Stardew. O imagine mai mică sau o calitate mai mică "
-                + "înseamnă mai puțin lag. Mărimea se aplică la următoarea pornire a transmisiei.");
+        footnote(page, "Ecran 16:9 face jocul să umple ecranul PSP-ului; pornește-l înainte să deschizi "
+                + "Stardew. O imagine mai mică sau o calitate mai mică înseamnă mai puțin lag. Mărimea se "
+                + "aplică la următoarea pornire a transmisiei.\n\nMod buzunar: din notificarea PSP Stream "
+                + "apasă „Mod buzunar”. Ecranul telefonului devine negru și ignoră atingerile; "
+                + "„Ecran normal” îl readuce.");
 
         // permissions
         sectionHeader(page, "PERMISIUNI");
@@ -171,7 +166,7 @@ public class MainActivity extends Activity {
                 + "4. Deschide Stardew Valley, apoi revino aici.\n"
                 + "5. Pornește transmisia → „Permite accesul la o aplicație” → Stardew Valley.\n"
                 + "6. Pe PSP pornește PSP Stream (prima dată îți cere codul de mai sus).\n"
-                + "7. Întoarce-te în Stardew și joacă-te pe PSP.\n\n"
+                + "7. Întoarce-te în Stardew. Când vrei să pui telefonul în buzunar: notificare → „Mod buzunar”.\n\n"
                 + "Butoane: X = A, O = B, pătrat = X, triunghi = Y, L/R = LB/RB, START = Start, "
                 + "SELECT = Back, SELECT+L = LT, SELECT+R = RT.", 15, cText, null);
         steps.setLineSpacing(dp(3), 1f);
@@ -379,7 +374,6 @@ public class MainActivity extends Activity {
         startButton.setText(s == null ? "Pornește transmisia" : "Oprește transmisia");
         styleButton(startButton, s == null ? cBlue : cRed);
 
-        pocketSwitch.setChecked(prefs.getBoolean(StreamService.PREF_POCKET, true), false);
         if (!screenBusy) screenSwitch.setChecked(isScreen169(), false);
         screenSwitch.setEnabled(shizukuOk && !screenBusy);
         screenSwitch.setAlpha(shizukuOk ? 1f : 0.4f);
