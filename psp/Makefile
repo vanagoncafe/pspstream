@@ -1,5 +1,8 @@
+# EBOOT.PBP: a small loader that loads the network modules first and then
+# starts pspstream_app.prx (built with Makefile.app), so the app's network
+# functions are linked when it loads.
 TARGET = PSPStream
-OBJS = main.o jpeg.o stream.o
+OBJS = loader.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall
@@ -11,7 +14,7 @@ PSP_FW_VERSION = 660
 
 LIBDIR =
 LDFLAGS =
-LIBS = -lpspnet_apctl -lpspnet_inet -lpspnet -lpsputility -lpsppower
+LIBS = -lpsputility
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSP Stream
