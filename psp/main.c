@@ -8,6 +8,8 @@
 #include <pspctrl.h>
 #include <psppower.h>
 #include <psputility.h>
+#include <psputility_modules.h>
+#include <psputility_netmodules.h>
 #include <pspnet.h>
 #include <pspnet_inet.h>
 #include <pspnet_apctl.h>
@@ -263,14 +265,33 @@ static const char *state_name(int s)
     }
 }
 
+/* Result of every start-up step, shown on screen if something fails. */
+static int g_net_codes[7];
+static const char *const g_net_steps[7] = {
+    "incarc modulul COMMON (metoda noua)",
+    "incarc modulul COMMON (metoda veche)",
+    "incarc modulul INET (metoda noua)",
+    "incarc modulul INET (metoda veche)",
+    "sceNetInit",
+    "sceNetInetInit",
+    "sceNetApctlInit",
+};
+
+/* Returns 0, or the number of the step that failed (4..6). */
 static int net_init(void)
 {
-    int r;
-    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON)) < 0) return r;
-    if ((r = sceUtilityLoadNetModule(PSP_NET_MODULE_INET)) < 0) return r;
-    if ((r = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) < 0) return r;
-    if ((r = sceNetInetInit()) < 0) return r;
-    if ((r = sceNetApctlInit(0x8000, 48)) < 0) return r;
+    int i;
+    for (i = 0; i < 7; i++) g_net_codes[i] = 0;
+
+    /* Firmware 6.xx prefers sceUtilityLoadModule; the old call is a fallback. */
+    g_net_codes[0] = sceUtilityLoadModule(PSP_MODULE_NET_COMMON);
+    if (g_net_codes[0] < 0) g_net_codes[1] = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
+    g_net_codes[2] = sceUtilityLoadModule(PSP_MODULE_NET_INET);
+    if (g_net_codes[2] < 0) g_net_codes[3] = sceUtilityLoadNetModule(PSP_NET_MODULE_INET);
+
+    if ((g_net_codes[4] = sceNetInit(128 * 1024, 42, 4 * 1024, 42, 4 * 1024)) < 0) return 4;
+    if ((g_net_codes[5] = sceNetInetInit()) < 0) return 5;
+    if ((g_net_codes[6] = sceNetApctlInit(0x8000, 48)) < 0) return 6;
     return 0;
 }
 
@@ -495,10 +516,14 @@ int main(int argc, char *argv[])
 
     status_begin();
     say(COLOR_TEXT, "  Pornesc reteaua...\n");
-    if ((r = net_init()) < 0) {
+    if ((r = net_init()) != 0) {
+        int i;
         status_begin();
-        say(COLOR_BAD, "  Nu am putut porni reteaua (0x%08X).\n\n", (unsigned)r);
-        say(COLOR_TEXT, "  Apasa HOME ca sa iesi.\n");
+        say(COLOR_BAD, "  Nu am putut porni reteaua (pasul %d).\n\n", r);
+        for (i = 0; i <= r; i++)
+            say(i == r ? COLOR_BAD : COLOR_DIM, "  %d. %-36s 0x%08X\n",
+                i, g_net_steps[i], (unsigned)g_net_codes[i]);
+        say(COLOR_TEXT, "\n  Fa o poza la ecran si trimite-o.\n  Apasa HOME ca sa iesi.\n");
         idle_forever();
         return 0;
     }
