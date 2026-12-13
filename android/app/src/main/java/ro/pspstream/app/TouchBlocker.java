@@ -8,9 +8,11 @@ import android.view.View;
 import android.view.WindowManager;
 
 /**
- * An invisible layer over the whole screen that swallows touches, so the
- * phone can sit in a pocket. It also keeps the screen on. The game still
- * gets the gamepad, because the layer never takes the keyboard focus.
+ * "Pocket mode": a layer over the whole screen that swallows touches and
+ * keeps the screen on. Black (looks off, saves battery) when only the game
+ * is shared, because then the layer is not part of the picture; invisible
+ * when the whole screen is shared. The game still gets the gamepad, because
+ * the layer never takes the keyboard focus.
  */
 final class TouchBlocker {
 
@@ -25,12 +27,19 @@ final class TouchBlocker {
         return view != null;
     }
 
-    boolean show() {
-        if (view != null) return true;
+    void setBlack(boolean black) {
+        if (view != null) view.setBackgroundColor(black ? 0xFF000000 : 0x00000000);
+    }
+
+    boolean show(boolean black) {
+        if (view != null) {
+            setBlack(black);
+            return true;
+        }
         if (!Settings.canDrawOverlays(context)) return false;
         WindowManager wm = context.getSystemService(WindowManager.class);
         View v = new View(context);
-        v.setBackgroundColor(0x00000000);
+        v.setBackgroundColor(black ? 0xFF000000 : 0x00000000);
         v.setOnTouchListener((target, event) -> true);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,

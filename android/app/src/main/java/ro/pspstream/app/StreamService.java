@@ -40,7 +40,9 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
 
     static final String PREFS = "settings";
     static final String PREF_QUALITY = "quality";
-    static final String PREF_BLOCK_TOUCH = "block_touch";
+    static final String PREF_POCKET = "pocket_auto";
+    static final String PREF_REDUCED = "reduced_size";
+    static final int DEFAULT_QUALITY = 45;
 
     private static final String CHANNEL = "stream";
     private static final int NOTIFICATION_ID = 1;
@@ -111,8 +113,10 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         }, main);
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
-        capture = new ScreenCapture();
-        capture.setQuality(prefs.getInt(PREF_QUALITY, 60));
+        boolean reduced = prefs.getBoolean(PREF_REDUCED, false);
+        capture = reduced ? new ScreenCapture(Proto.REDUCED_WIDTH, Proto.REDUCED_HEIGHT)
+                          : new ScreenCapture(Proto.WIDTH, Proto.HEIGHT);
+        capture.setQuality(prefs.getInt(PREF_QUALITY, DEFAULT_QUALITY));
         try {
             capture.start(projection, getResources().getDisplayMetrics().densityDpi);
         } catch (RuntimeException e) {
@@ -137,7 +141,6 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         wakeLock.acquire(8 * 60 * 60 * 1000L);
 
         touch = new TouchBlocker(this);
-        if (prefs.getBoolean(PREF_BLOCK_TOUCH, false)) touch.show();
 
         Shell.ensureBound(this);
         current = this;
@@ -202,7 +205,38 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
     @Override
     public void onClientChanged(String address) {
         pspAddress = address;
-        main.post(this::updateNotification);
+        main.post(() -> {
+            boolean auto = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_POCKET, true);
+            if (address != null && auto) showPocket();
+            if (address == null) hidePocket();
+            updateNotification();
+        });
+    }
+
+    // ------------------------------------------------------------ pocket mode
+
+    /** Set once we see that the whole screen is shared (a black layer would be streamed). */
+    private boolean wholeScreenShared;
+
+    private void showPocket() {
+        if (touch == null) return;
+        touch.show(!wholeScreenShared);
+        if (!wholeScreenShared) {
+            // If the picture turns black, the black layer is being streamed: make it invisible.
+            main.postDelayed(() -> {
+                ScreenCapture c = capture;
+                if (c != null && touch != null && touch.isShown() && c.lastFrameBlack()) {
+                    wholeScreenShared = true;
+                    touch.setBlack(false);
+                }
+            }, 1500);
+        }
+        updateNotification();
+    }
+
+    private void hidePocket() {
+        if (touch != null) touch.hide();
+        updateNotification();
     }
 
     @Override
@@ -274,23 +308,23 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         return touch != null && touch.isShown();
     }
 
+    boolean reducedSize() {
+        ScreenCapture c = capture;
+        return c != null && c.width() < Proto.WIDTH;
+    }
+
     void setQuality(int q) {
         ScreenCapture c = capture;
         if (c != null) c.setQuality(q);
     }
 
-    void setTouchBlock(boolean on) {
-        if (touch == null) return;
-        if (on) touch.show();
-        else touch.hide();
-        updateNotification();
+    void setPocket(boolean on) {
+        if (on) showPocket();
+        else hidePocket();
     }
 
     private void toggleTouch() {
-        if (touch == null) return;
-        boolean on = !touch.isShown();
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_BLOCK_TOUCH, on).apply();
-        setTouchBlock(on);
+        setPocket(touch == null || !touch.isShown());
     }
 
     // ------------------------------------------------------------ notification
@@ -323,7 +357,7 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
                 .setContentIntent(openPi)
                 .addAction(new Notification.Action.Builder(icon, "Oprește", serviceIntent(ACTION_STOP, 1)).build())
                 .addAction(new Notification.Action.Builder(icon,
-                        blocked ? "Permite atingerile" : "Blochează atingerile",
+                        blocked ? "Ecran normal" : "Mod buzunar",
                         serviceIntent(ACTION_TOGGLE_TOUCH, 2)).build())
                 .build();
     }

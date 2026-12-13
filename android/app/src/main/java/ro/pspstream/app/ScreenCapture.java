@@ -19,8 +19,8 @@ import java.nio.ByteBuffer;
  */
 final class ScreenCapture implements FrameSource {
 
-    private final int width = Proto.WIDTH;
-    private final int height = Proto.HEIGHT;
+    private final int width;
+    private final int height;
 
     private final Object lock = new Object();
     private final ByteArrayOutputStream jpeg = new ByteArrayOutputStream(64 * 1024);
@@ -35,7 +35,32 @@ final class ScreenCapture implements FrameSource {
     private long encodedSeq = -1;
     private byte[] encoded;
     private boolean stopped;
-    private volatile int quality = 60;
+    private volatile int quality = 45;
+
+    ScreenCapture(int width, int height) {
+        this.width = width;
+        this.height = height;
+    }
+
+    int width() {
+        return width;
+    }
+
+    /** True if the last picture is completely black (sampled). */
+    boolean lastFrameBlack() {
+        synchronized (lock) {
+            if (seq == 0 || pixels == null) return false;
+            for (int i = 0; i < 64; i++) {
+                int x = (i % 8) * width / 8 + width / 16;
+                int y = (i / 8) * height / 8 + height / 16;
+                int o = (y * width + x) * 4;
+                if ((pixels[o] & 0xFF) > 10 || (pixels[o + 1] & 0xFF) > 10 || (pixels[o + 2] & 0xFF) > 10) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
 
     void setQuality(int q) {
         quality = Math.max(20, Math.min(95, q));

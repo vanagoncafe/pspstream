@@ -65,7 +65,12 @@ Dacă îți trimit o versiune nouă, încarci fișierele schimbate tot prin **Ad
 5. Pe PSP pornește **PSP Stream**.
    - **Prima dată** îți cere **codul de 6 cifre** afișat sus în aplicația de pe telefon. Îl introduci cu săgețile (SUS/JOS schimbă cifra, STÂNGA/DREAPTA mută) și **X**. PSP-ul îl ține minte.
 6. Întoarce-te în Stardew. Imaginea apare pe PSP și te joci cu butoanele lui.
-7. Bifa **Blochează atingerile (mod buzunar)** oprește atingerile accidentale când telefonul e în buzunar. O poți schimba și din notificare.
+7. **Mod buzunar automat** (pornit din fabrică): cât timp PSP-ul e conectat, ecranul telefonului devine negru și ignoră atingerile. Revii la ecranul normal din notificare („Ecran normal”) sau când oprești transmisia.
+
+**Mai puțin lag:**
+- Pe PSP: Settings → Power Save Settings → **WLAN Power Save → Off**.
+- În aplicație: **Calitate imagine** mai mică și/sau **Mărime imagine → Redusă** (mărimea se aplică la următoarea pornire a transmisiei).
+- Pe PSP, **L + R + SELECT** arată viteza: imagini pe secundă, KB/s, cât durează decodarea și rețeaua.
 
 **Butoane:**
 

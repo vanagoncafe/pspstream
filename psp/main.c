@@ -1,9 +1,9 @@
 /*
  * PSP Stream - shows the phone's screen on the PSP and sends the PSP's
- * buttons back to the phone. Runs as a homebrew app on custom firmware.
+ * buttons back to the phone. Runs as a homebrew app on custom firmware,
+ * started by the small loader in loader.c.
  */
 #include <pspkernel.h>
-#include <pspdebug.h>
 #include <pspdisplay.h>
 #include <pspctrl.h>
 #include <psppower.h>
@@ -15,12 +15,14 @@
 #include <pspnet_apctl.h>
 #include <pspge.h>
 
-#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "jpeg.h"
+#include "scale.h"
+#include "screens.h"
 #include "stream.h"
+#include "ui.h"
 
 PSP_MODULE_INFO("PSPStream", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER);
@@ -43,12 +45,6 @@ PSP_HEAP_SIZE_KB(8192);
                       PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | \
                       PSP_CTRL_TRIANGLE | PSP_CTRL_CIRCLE | PSP_CTRL_CROSS | PSP_CTRL_SQUARE)
 
-#define COLOR_TITLE 0xFF30B0FF
-#define COLOR_TEXT  0xFFFFFFFF
-#define COLOR_DIM   0xFFAAAAAA
-#define COLOR_SEL   0xFF40FF40
-#define COLOR_BAD   0xFF4040FF
-
 static volatile int g_running = 1;
 static volatile uint32_t g_phone_ip = 0;     /* network byte order */
 static volatile int g_net_ok = 0;
@@ -58,6 +54,7 @@ static uint8_t *g_vram;                      /* cached VRAM address */
 static char g_cfg_path[256] = "pspstream.cfg";
 
 static uint8_t g_frame[STREAM_MAX_FRAME] __attribute__((aligned(64)));
+static uint32_t g_small[BUF_W * SCR_H] __attribute__((aligned(64)));   /* reduced pictures */
 
 /* ------------------------------------------------------------ system */
 
@@ -87,49 +84,38 @@ static uint32_t now_us(void)
     return sceKernelGetSystemTimeLow();
 }
 
-/* ------------------------------------------------------------ screen */
+/* ------------------------------------------------------------ display */
+
+static int g_back = 1;
+static uint32_t g_swap_t = 0;
 
 static uint32_t *fb_cached(int i)
 {
     return (uint32_t *)(g_vram + i * FB_BYTES);
 }
 
-static void show_fb(int i)
+/* Returns the hidden buffer to draw into. */
+static uint32_t *frame_begin(void)
 {
-    sceDisplaySetFrameBuf(g_vram + i * FB_BYTES, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888,
+    /* the buffer must have left the screen (the swap happens at vblank) */
+    if (now_us() - g_swap_t < 17000u) sceDisplayWaitVblankStart();
+    return fb_cached(g_back);
+}
+
+/* Shows what was drawn since frame_begin(). */
+static void frame_end(void)
+{
+    sceKernelDcacheWritebackInvalidateAll();
+    sceDisplaySetFrameBuf(g_vram + g_back * FB_BYTES, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888,
                           PSP_DISPLAY_SETBUF_NEXTFRAME);
+    g_swap_t = now_us();
+    g_back ^= 1;
 }
 
 static void clear_fbs(void)
 {
     sceKernelDcacheWritebackInvalidateAll();
     memset((void *)((uint32_t)g_vram | 0x40000000), 0, 2 * FB_BYTES);
-}
-
-/* Clears the screen and prints the title. Everything after it is text. */
-static void status_begin(void)
-{
-    sceKernelDcacheWritebackInvalidateAll();
-    pspDebugScreenSetOffset(0);
-    pspDebugScreenSetBackColor(0xFF000000);
-    pspDebugScreenClear();
-    show_fb(0);
-    pspDebugScreenSetXY(0, 1);
-    pspDebugScreenSetTextColor(COLOR_TITLE);
-    pspDebugScreenPrintf("  PSP Stream - jocul de pe telefon, pe PSP\n\n");
-    pspDebugScreenSetTextColor(COLOR_TEXT);
-}
-
-static void say(uint32_t color, const char *fmt, ...)
-{
-    char buf[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    pspDebugScreenSetTextColor(color);
-    pspDebugScreenPrintf("%s", buf);
-    pspDebugScreenSetTextColor(COLOR_TEXT);
 }
 
 /* Waits until one of the buttons in mask is newly pressed. */
@@ -155,6 +141,9 @@ static void idle_forever(void)
 
 /* ------------------------------------------------------------ settings */
 
+static int g_pref_id = -1;
+static char g_code[8] = "";          /* 6-digit pairing code, "" = not set */
+
 static void setup_cfg_path(int argc, char *argv[])
 {
     if (argc > 0 && argv[0]) {
@@ -166,9 +155,6 @@ static void setup_cfg_path(int argc, char *argv[])
         else strcpy(g_cfg_path, "pspstream.cfg");
     }
 }
-
-static int g_pref_id = -1;
-static char g_code[8] = "";          /* 6-digit pairing code, "" = not set */
 
 static int valid_code(const char *c)
 {
@@ -212,16 +198,8 @@ static void enter_code(const char *why)
 
     while (g_running) {
         uint32_t b;
-        status_begin();
-        if (why) say(COLOR_BAD, "  %s\n\n", why);
-        say(COLOR_TEXT, "  Introdu codul de 6 cifre afisat in aplicatia\n"
-                        "  PSP Stream de pe telefon:\n\n        ");
-        for (i = 0; i < 6; i++)
-            say(i == pos ? COLOR_SEL : COLOR_TEXT, i == pos ? "[%d]" : " %d ", digits[i]);
-        say(COLOR_DIM, "\n\n  SUS / JOS = schimba cifra\n"
-                       "  STANGA / DREAPTA = alta cifra\n"
-                       "  X = gata\n\n"
-                       "  Codul se tine minte; il introduci o singura data.\n");
+        scr_code(frame_begin(), digits, pos, why);
+        frame_end();
         b = wait_buttons(PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_CROSS);
         if (b & PSP_CTRL_UP) digits[pos] = (digits[pos] + 1) % 10;
         else if (b & PSP_CTRL_DOWN) digits[pos] = (digits[pos] + 9) % 10;
@@ -233,6 +211,7 @@ static void enter_code(const char *why)
             save_prefs();
             return;
         }
+        why = NULL;
     }
 }
 
@@ -243,55 +222,62 @@ typedef struct {
     char name[64];
 } NetCfg;
 
-static int list_configs(NetCfg *cfg, int max)
+static NetCfg g_cfgs[10];
+static int g_ncfg = 0;
+
+static void list_configs(void)
 {
-    int i, n = 0;
-    for (i = 1; i <= 10 && n < max; i++) {
+    int i;
+    g_ncfg = 0;
+    for (i = 1; i <= 10 && g_ncfg < 10; i++) {
         netData data;
         if (sceUtilityCheckNetParam(i) != 0) continue;
         memset(&data, 0, sizeof(data));
         sceUtilityGetNetParam(i, PSP_NETPARAM_NAME, &data);
-        cfg[n].id = i;
-        strncpy(cfg[n].name, data.asString, sizeof(cfg[n].name) - 1);
-        cfg[n].name[sizeof(cfg[n].name) - 1] = 0;
-        n++;
+        g_cfgs[g_ncfg].id = i;
+        strncpy(g_cfgs[g_ncfg].name, data.asString, sizeof(g_cfgs[g_ncfg].name) - 1);
+        g_cfgs[g_ncfg].name[sizeof(g_cfgs[g_ncfg].name) - 1] = 0;
+        g_ncfg++;
     }
-    return n;
+}
+
+static const char *config_name(int id)
+{
+    int i;
+    for (i = 0; i < g_ncfg; i++)
+        if (g_cfgs[i].id == id) return g_cfgs[i].name;
+    return "Wi-Fi";
 }
 
 /* Returns a saved connection number, asking only when there is a choice. */
 static int choose_config(int preferred, int ask)
 {
-    NetCfg cfg[10];
-    int n = list_configs(cfg, 10), sel = 0, i;
+    const char *names[10];
+    int ids[10], sel = 0, i;
 
-    if (n == 0) {
-        status_begin();
-        say(COLOR_BAD, "  Nu exista nicio conexiune Wi-Fi salvata.\n\n");
-        say(COLOR_TEXT, "  Mergi in Settings > Network Settings >\n"
-                        "  Infrastructure Mode si creeaza una pentru\n"
-                        "  hotspotul telefonului (Security: None).\n\n"
-                        "  Apasa HOME ca sa iesi.\n");
+    list_configs();
+    if (g_ncfg == 0) {
+        scr_no_configs(frame_begin());
+        frame_end();
         idle_forever();
         return -1;
     }
-    for (i = 0; i < n; i++)
-        if (cfg[i].id == preferred) sel = i;
-    if (n == 1) return cfg[0].id;
-    if (!ask && preferred > 0 && cfg[sel].id == preferred) return preferred;
+    for (i = 0; i < g_ncfg; i++) {
+        names[i] = g_cfgs[i].name;
+        ids[i] = g_cfgs[i].id;
+        if (ids[i] == preferred) sel = i;
+    }
+    if (g_ncfg == 1) return ids[0];
+    if (!ask && preferred > 0 && ids[sel] == preferred) return preferred;
 
     while (g_running) {
         uint32_t b;
-        status_begin();
-        say(COLOR_TEXT, "  Alege conexiunea la hotspotul telefonului:\n\n");
-        for (i = 0; i < n; i++)
-            say(i == sel ? COLOR_SEL : COLOR_TEXT, "  %s %d. %s\n",
-                i == sel ? ">" : " ", cfg[i].id, cfg[i].name);
-        say(COLOR_DIM, "\n  SUS / JOS = alege      X = conecteaza\n");
+        scr_wifi_list(frame_begin(), names, ids, g_ncfg, sel, preferred);
+        frame_end();
         b = wait_buttons(PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_CROSS);
-        if (b & PSP_CTRL_UP) sel = (sel + n - 1) % n;
-        else if (b & PSP_CTRL_DOWN) sel = (sel + 1) % n;
-        else if (b & PSP_CTRL_CROSS) return cfg[sel].id;
+        if (b & PSP_CTRL_UP) sel = (sel + g_ncfg - 1) % g_ncfg;
+        else if (b & PSP_CTRL_DOWN) sel = (sel + 1) % g_ncfg;
+        else if (b & PSP_CTRL_CROSS) return ids[sel];
     }
     return -1;
 }
@@ -299,24 +285,24 @@ static int choose_config(int preferred, int ask)
 static const char *state_name(int s)
 {
     switch (s) {
-    case 0: return "deconectat";
-    case 1: return "caut reteaua";
-    case 2: return "ma alatur retelei";
-    case 3: return "astept adresa IP";
-    case 4: return "conectat";
-    case 5: return "autentificare";
-    case 6: return "schimb de chei";
-    default: return "?";
+    case 0: return "Pornesc…";
+    case 1: return "Caut rețeaua…";
+    case 2: return "Mă alătur rețelei…";
+    case 3: return "Aștept adresa IP…";
+    case 4: return "Conectat";
+    case 5: return "Autentificare…";
+    case 6: return "Schimb de chei…";
+    default: return "…";
     }
 }
 
 /* Result of every start-up step, shown on screen if something fails. */
 static int g_net_codes[7];
 static const char *const g_net_steps[7] = {
-    "incarc modulul COMMON (metoda noua)",
-    "incarc modulul COMMON (metoda veche)",
-    "incarc modulul INET (metoda noua)",
-    "incarc modulul INET (metoda veche)",
+    "Încarc modulul COMMON (metoda nouă)",
+    "Încarc modulul COMMON (metoda veche)",
+    "Încarc modulul INET (metoda nouă)",
+    "Încarc modulul INET (metoda veche)",
     "sceNetInit",
     "sceNetInetInit",
     "sceNetApctlInit",
@@ -328,7 +314,7 @@ static int net_init(void)
     int i;
     for (i = 0; i < 7; i++) g_net_codes[i] = 0;
 
-    /* Firmware 6.xx prefers sceUtilityLoadModule; the old call is a fallback. */
+    /* normally the loader has loaded these already; this is a fallback */
     g_net_codes[0] = sceUtilityLoadModule(PSP_MODULE_NET_COMMON);
     if (g_net_codes[0] < 0) g_net_codes[1] = sceUtilityLoadNetModule(PSP_NET_MODULE_COMMON);
     g_net_codes[2] = sceUtilityLoadModule(PSP_MODULE_NET_INET);
@@ -352,23 +338,19 @@ static void apctl_string(int code, char *out, int outlen)
 
 static int connect_wifi(int id, char *ip, char *gw)
 {
-    int state = 0, last = -1, active = 0;
+    int state = 0, active = 0, spin = 0;
     uint32_t start = now_us();
 
     if (sceNetApctlConnect(id) < 0) return -1;
     while (g_running) {
         if (sceNetApctlGetState(&state) < 0) return -2;
-        if (state != last) {
-            status_begin();
-            say(COLOR_TEXT, "  Ma conectez la Wi-Fi (conexiunea %d)...\n\n", id);
-            say(COLOR_DIM, "  Stare: %s\n", state_name(state));
-            last = state;
-        }
+        scr_wifi_connecting(frame_begin(), config_name(id), state_name(state), spin++);
+        frame_end();
         if (state == APCTL_GOT_IP) break;
         if (state != APCTL_DISCONNECTED) active = 1;
         else if (active) return -3;
         if (now_us() - start > 30000000u) return -4;
-        sceKernelDelayThread(50000);
+        sceKernelDelayThread(80000);
     }
     apctl_string(APCTL_INFO_IP, ip, 32);
     apctl_string(APCTL_INFO_GATEWAY, gw, 32);
@@ -427,42 +409,55 @@ static int input_thread(SceSize args, void *argp)
 
 /* ------------------------------------------------------------ streaming */
 
-/* Shows frames until the connection breaks. Returns why it stopped. */
+/*
+ * Shows pictures until the connection breaks; returns why it stopped.
+ * Only one picture is requested at a time, and the next request goes out
+ * before decoding the current one, so the phone always sends its newest
+ * screen and nothing waits in a queue (less lag).
+ */
 static int play(Stream *s)
 {
     const uint32_t combo = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT;
-    int back = 1, last_w = -1, last_h = -1, show_stats = 0, last_err = 0;
-    int fps = 0, kbs = 0, frames = 0;
-    uint32_t bytes = 0, stat_t0 = now_us(), swap_t = 0, tick_t = 0, prev_buttons = 0;
+    int last_w = -1, last_h = -1, show_stats = 0, errors = 0;
+    int fps = 0, kbs = 0, dec_ms = 0, net_ms = 0, frames = 0;
+    uint32_t bytes = 0, dec_sum = 0, net_sum = 0, stat_t0 = now_us(), tick_t = 0, prev_buttons = 0;
+    char stats[96] = "";
     SceCtrlData pad;
 
     clear_fbs();
     while (g_running) {
+        uint32_t t0 = now_us(), t1, t2;
         int len = stream_receive(s), w, h, r;
-        uint32_t t = now_us();
+        t1 = now_us();
         if (len < 0) return len;
-        g_last_frame_us = t;
+        g_last_frame_us = t1;
         if (stream_request(s) < 0) return -10;
 
         sceCtrlPeekBufferPositive(&pad, 1);
         if ((pad.Buttons & combo) == combo && (prev_buttons & combo) != combo) show_stats ^= 1;
         prev_buttons = pad.Buttons;
-        if (t - tick_t > 1000000u) {
+        if (t1 - tick_t > 1000000u) {
             scePowerTick(0);
-            tick_t = t;
+            tick_t = t1;
         }
         bytes += (uint32_t)len;
-        if (t - stat_t0 >= 1000000u) {
+        if (t1 - stat_t0 >= 1000000u) {
             fps = frames;
             kbs = (int)(bytes / 1024);
+            dec_ms = frames ? (int)(dec_sum / frames / 1000) : 0;
+            net_ms = frames ? (int)(net_sum / frames / 1000) : 0;
+            snprintf(stats, sizeof(stats), "%d fps · %d KB/s · decodare %d ms · rețea %d ms%s",
+                     fps, kbs, dec_ms, net_ms, errors ? " · erori" : "");
             frames = 0;
             bytes = 0;
-            stat_t0 = t;
+            dec_sum = 0;
+            net_sum = 0;
+            stat_t0 = t1;
         }
         if (len == 0) continue;            /* picture did not change */
 
         if (jpeg_info(s->buf, len, &w, &h) != JPEG_OK) {
-            last_err++;
+            errors++;
             continue;
         }
         if (w > SCR_W) w = SCR_W;
@@ -473,26 +468,35 @@ static int play(Stream *s)
             last_h = h;
         }
 
-        /* the buffer we draw into must have left the screen */
-        if (now_us() - swap_t < 17000u) sceDisplayWaitVblankStart();
-        r = jpeg_decode(s->buf, len, fb_cached(back) + ((SCR_H - h) / 2) * BUF_W + (SCR_W - w) / 2,
-                        BUF_W, w, h);
-        sceKernelDcacheWritebackInvalidateAll();
-        if (r != JPEG_OK) {
-            last_err++;
-            continue;
+        {
+            uint32_t *back = frame_begin();
+            if (w >= SCR_W - 8 || h >= SCR_H - 8) {
+                /* full size: decode straight into the screen buffer */
+                r = jpeg_decode(s->buf, len, back + ((SCR_H - h) / 2) * BUF_W + (SCR_W - w) / 2,
+                                BUF_W, w, h);
+            } else {
+                /* reduced size: decode, then stretch to fill the screen */
+                int dw = SCR_W, dh = SCR_W * h / w;
+                if (dh > SCR_H) {
+                    dh = SCR_H;
+                    dw = SCR_H * w / h;
+                }
+                r = jpeg_decode(s->buf, len, g_small, BUF_W, w, h);
+                if (r == JPEG_OK)
+                    scale_nearest(g_small, w, h, BUF_W, back + ((SCR_H - dh) / 2) * BUF_W + (SCR_W - dw) / 2,
+                                  dw, dh, BUF_W);
+            }
+            if (r != JPEG_OK) {
+                errors++;
+                continue;
+            }
+            if (show_stats && stats[0]) scr_stats(back, stats);
+            frame_end();
         }
+        t2 = now_us();
         frames++;
-        if (show_stats) {
-            pspDebugScreenSetOffset(back * FB_BYTES);
-            pspDebugScreenSetXY(0, 0);
-            pspDebugScreenSetTextColor(COLOR_SEL);
-            pspDebugScreenPrintf(" %2d fps  %3d KB/s  %dx%d  erori:%d ", fps, kbs, w, h, last_err);
-            pspDebugScreenSetOffset(0);
-        }
-        show_fb(back);
-        swap_t = now_us();
-        back ^= 1;
+        net_sum += t1 - t0;
+        dec_sum += t2 - t1;
     }
     return 0;
 }
@@ -500,41 +504,25 @@ static int play(Stream *s)
 static const char *stop_reason(int r)
 {
     switch (r) {
-    case -2: return "telefonul nu mai raspunde";
-    case -3: return "date gresite de la telefon";
+    case -2: return "telefonul nu mai răspunde";
+    case -3: return "date greșite de la telefon";
     case -4: return "imagine prea mare";
-    case -5: return "a raspuns alt program, nu PSP Stream";
-    case -6: return "cod de asociere gresit";
-    case -7: return "prea multe coduri gresite, telefonul asteapta un minut";
-    case -10: return "nu pot trimite catre telefon";
-    default: return "legatura s-a inchis";
+    case -5: return "a răspuns alt program, nu PSP Stream";
+    case -6: return "cod de asociere greșit";
+    case -7: return "prea multe coduri greșite, telefonul așteaptă un minut";
+    case -10: return "nu pot trimite către telefon";
+    default: return "legătura s-a închis";
     }
-}
-
-static void draw_wait_screen(const char *ip, const char *gw, int last_reason, const char *bad)
-{
-    status_begin();
-    say(COLOR_SEL, "  Conectat la Wi-Fi.\n\n");
-    say(COLOR_DIM, "  IP-ul PSP-ului: %s\n  IP-ul telefonului: %s\n\n", ip, gw);
-    if (last_reason) {
-        say(COLOR_BAD, "  Ultima oprire: %s.", stop_reason(last_reason));
-        if (bad && bad[0]) say(COLOR_BAD, " [%s]", bad);
-        say(COLOR_BAD, "\n\n");
-    }
-    say(COLOR_TEXT, "  Astept aplicatia PSP Stream de pe telefon...\n\n");
-    say(COLOR_DIM, "  Pe telefon: deschide PSP Stream si apasa\n"
-                   "  \"Porneste transmisia\".\n\n"
-                   "  Cod de asociere salvat: %s\n"
-                   "  SELECT = schimba codul.\n\n"
-                   "  In joc: L + R + SELECT arata viteza.\n"
-                   "  HOME = iesire.\n", g_code);
 }
 
 static void run_stream(const char *ip, const char *gw)
 {
     Stream s;
-    int last_reason = 0, drawn = 0, attempts = 0;
-    char bad[40] = "";
+    WaitInfo wi;
+    int last_reason = 0, attempts = 0, spin = 0;
+    uint32_t next_try = 0;
+    char bad[40] = "", diag[96] = "";
+
     s.buf = g_frame;
     s.sock = -1;
     s.bad[0] = 0;
@@ -542,56 +530,57 @@ static void run_stream(const char *ip, const char *gw)
 
     while (g_running) {
         int state = 0, r;
+        SceCtrlData pad;
         if (sceNetApctlGetState(&state) < 0 || state != APCTL_GOT_IP) return;
 
-        /* draw once; redrawing every second made the screen flicker */
-        if (!drawn) {
-            draw_wait_screen(ip, gw, last_reason, bad);
-            drawn = 1;
-        }
+        /* waiting screen with a turning spinner */
+        wi.psp_ip = ip;
+        wi.phone_ip = gw;
+        wi.code = g_code;
+        wi.last_reason = last_reason ? stop_reason(last_reason) : NULL;
+        wi.bad = bad;
+        wi.diag = attempts ? diag : NULL;
+        wi.spin = spin++;
+        scr_wait(frame_begin(), &wi);
+        frame_end();
         scePowerTick(0);
 
-        {
-            SceCtrlData pad;
-            sceCtrlPeekBufferPositive(&pad, 1);
-            if (pad.Buttons & PSP_CTRL_SELECT) {
-                enter_code(NULL);
-                drawn = 0;
-                continue;
-            }
+        sceCtrlPeekBufferPositive(&pad, 1);
+        if (pad.Buttons & PSP_CTRL_SELECT) {
+            enter_code(NULL);
+            continue;
         }
+
+        if ((int)(now_us() - next_try) < 0) {
+            sceKernelDelayThread(90000);
+            continue;
+        }
+        next_try = now_us() + 1000000u;
 
         r = stream_connect(&s, g_phone_ip, STREAM_TCP_PORT);
         attempts++;
-        pspDebugScreenSetOffset(0);
-        pspDebugScreenSetXY(2, 30);
-        pspDebugScreenSetTextColor(COLOR_DIM);
-        pspDebugScreenPrintf("Incerc:%d rez:%d/%d UDP ok:%d err:%d    ",
-                             attempts, r, s.err, g_udp_sent, g_udp_err);
-        if (r != 0) {
-            sceKernelDelayThread(1000000);
-            continue;
-        }
+        snprintf(diag, sizeof(diag), "Încercări %d · rezultat %d/%d · butoane trimise %d",
+                 attempts, r, s.err, g_udp_sent);
+        if (r != 0) continue;
+
         g_last_frame_us = now_us();
         g_tcp_sock = s.sock;
         r = stream_handshake(&s, g_code);
         if (r == 0) {
             memcpy(g_token, s.token, 8);
             g_token_ok = 1;
-            if (stream_request(&s) == 0 && stream_request(&s) == 0) r = play(&s);
-            else r = -10;
+            r = stream_request(&s) == 0 ? play(&s) : -10;
             g_token_ok = 0;
         }
         g_tcp_sock = -1;
         strcpy(bad, s.bad);
         stream_close(&s);
         last_reason = r;
-        drawn = 0;
         if (r == -6) {
-            enter_code("Codul nu se potriveste. Uita-te in aplicatia de pe telefon.");
+            enter_code("Codul nu se potrivește. Uită-te în aplicația de pe telefon.");
             continue;
         }
-        sceKernelDelayThread(r == -7 ? 10000000 : (r == -5 ? 3000000 : 500000));
+        next_try = now_us() + (r == -7 ? 10000000u : (r == -5 ? 3000000u : 500000u));
     }
 }
 
@@ -604,21 +593,16 @@ int main(int argc, char *argv[])
     setup_callbacks();
     scePowerSetClockFrequency(333, 333, 166);
     g_vram = (uint8_t *)sceGeEdramGetAddr();
-    pspDebugScreenInitEx((void *)((uint32_t)g_vram | 0x40000000), PSP_DISPLAY_PIXEL_FORMAT_8888, 1);
+    sceDisplaySetMode(0, SCR_W, SCR_H);
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     setup_cfg_path(argc, argv);
 
-    status_begin();
-    say(COLOR_TEXT, "  Pornesc reteaua...\n");
+    scr_start(frame_begin(), "Pornesc rețeaua…", 0);
+    frame_end();
     if ((r = net_init()) != 0) {
-        int i;
-        status_begin();
-        say(COLOR_BAD, "  Nu am putut porni reteaua (pasul %d).\n\n", r);
-        for (i = 0; i <= r; i++)
-            say(i == r ? COLOR_BAD : COLOR_DIM, "  %d. %-36s 0x%08X\n",
-                i, g_net_steps[i], (unsigned)g_net_codes[i]);
-        say(COLOR_TEXT, "\n  Fa o poza la ecran si trimite-o.\n  Apasa HOME ca sa iesi.\n");
+        scr_net_failed(frame_begin(), r, g_net_steps, g_net_codes);
+        frame_end();
         idle_forever();
         return 0;
     }
@@ -643,12 +627,8 @@ int main(int argc, char *argv[])
         if (r < 0) {
             uint32_t b;
             sceNetApctlDisconnect();
-            status_begin();
-            say(COLOR_BAD, "  Nu m-am putut conecta la Wi-Fi (%d).\n\n", r);
-            say(COLOR_TEXT, "  Verifica:\n"
-                            "  - hotspotul telefonului e pornit (2,4 GHz)\n"
-                            "  - comutatorul WLAN al PSP-ului e sus\n\n");
-            say(COLOR_DIM, "  X = incearca din nou    O = alta conexiune\n");
+            scr_wifi_failed(frame_begin(), config_name(id), r);
+            frame_end();
             b = wait_buttons(PSP_CTRL_CROSS | PSP_CTRL_CIRCLE);
             ask = (b & PSP_CTRL_CIRCLE) ? 1 : 0;
             continue;
