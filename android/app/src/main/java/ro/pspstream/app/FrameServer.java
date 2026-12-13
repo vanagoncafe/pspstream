@@ -77,6 +77,8 @@ final class FrameServer {
     volatile int refusedNetwork;
     volatile int refusedCode;
     volatile String lastPeer;
+    /** Why the last paired connection ended, and after how long (for troubleshooting). */
+    volatile String lastEnd;
     volatile String lastBadHello;
 
     FrameServer(int port, FrameSource source, Listener listener, String pairingCode, AddressFilter filter) {
@@ -166,6 +168,8 @@ final class FrameServer {
 
     private void serve(Socket s) {
         boolean paired = false;
+        long pairedAt = 0;
+        String endReason = "";
         boolean counted = true;
         try {
             if (filter != null && !filter.allowed(s.getLocalAddress())) {
@@ -221,6 +225,8 @@ final class FrameServer {
             pending.decrementAndGet();
             counted = false;
             paired = true;
+            pairedAt = System.currentTimeMillis();
+            endReason = "PSP-ul a închis legătura";
             s.setSoTimeout(20000);
             listener.onClientChanged(s.getInetAddress().getHostAddress());
 
@@ -275,14 +281,22 @@ final class FrameServer {
                     statStart = now;
                 }
             }
-        } catch (IOException ignored) {
+            if (client != s) endReason = "PSP-ul s-a conectat din nou";
+        } catch (java.net.SocketTimeoutException e) {
+            endReason = "PSP-ul n-a trimis nimic 20 s";
+        } catch (IOException e) {
             // PSP left, the connection broke, or it was too slow to answer
+            endReason = client != s ? "PSP-ul s-a conectat din nou" : "eroare de rețea: " + e.getMessage();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
             // HMAC not available; treat as a failed handshake
         } finally {
             if (counted) pending.decrementAndGet();
+            if (paired) {
+                if (!running) endReason = "oprit";
+                lastEnd = endReason + " după " + (System.currentTimeMillis() - pairedAt) / 1000 + " s";
+            }
             closeQuietly(s);
             if (paired && client == s) {
                 client = null;

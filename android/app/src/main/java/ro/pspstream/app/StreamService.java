@@ -323,6 +323,10 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         return s == null ? 0 : s.kbps;
     }
 
+    boolean padReady() {
+        return padReady;
+    }
+
     int inputRate() {
         InputReceiver i = input;
         return i == null ? 0 : i.packetsPerSecond;
@@ -339,6 +343,7 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
             if (f.refusedNetwork > 0) sb.append(", refuzate (altă rețea): ").append(f.refusedNetwork);
             if (f.refusedCode > 0) sb.append(", cod greșit: ").append(f.refusedCode);
             if (f.lastBadHello != null) sb.append(", salut necunoscut: ").append(f.lastBadHello);
+            if (f.lastEnd != null) sb.append("\nUltima deconectare: ").append(f.lastEnd);
         }
         if (in != null) {
             sb.append("\nPachete butoane: ").append(in.totalPackets);

@@ -51,6 +51,7 @@ static volatile uint32_t g_phone_ip = 0;     /* network byte order */
 static volatile int g_net_ok = 0;
 static volatile int g_tcp_sock = -1;
 static volatile uint32_t g_last_frame_us = 0;
+static volatile int g_watchdog_hit = 0;   /* the 5-second watchdog closed the connection */
 static uint8_t *g_vram;                      /* cached VRAM address */
 static char g_cfg_path[256] = "pspstream.cfg";
 
@@ -440,6 +441,7 @@ static int input_thread(SceSize args, void *argp)
             uint32_t lf = g_last_frame_us;
             if (t >= 0 && lf && now_us() - lf > 5000000u) {
                 g_last_frame_us = 0;
+                g_watchdog_hit = 1;
                 stream_shutdown(t);
             }
         }
@@ -550,8 +552,9 @@ static int controller_mode(Stream *s, int only)
     int pending = only ? 0 : 1, len;
     uint32_t next_k = 0, tick_t = 0;
 
+    /* Same CPU speed and power ticks as when showing pictures: changing the
+     * clock or letting the PSP doze while Wi-Fi is busy can break the link. */
     if (stream_command(s, 'C') < 0) return -10;
-    scePowerSetClockFrequency(222, 222, 111);          /* saves battery */
     scr_controller(frame_begin(), only);
     frame_end();
 
@@ -573,13 +576,12 @@ static int controller_mode(Stream *s, int only)
             pending--;
         }
         if (t - tick_t > 1000000u) {
-            scePowerTick(1);                            /* stay awake, but let the screen sleep */
+            scePowerTick(0);                            /* stay fully awake */
             tick_t = t;
         }
         sceKernelDelayThread(50000);
     }
 
-    scePowerSetClockFrequency(333, 333, 166);
     if (only) return 0;                                 /* HOME: the app is closing */
     if (stream_command(s, 'V') < 0 || stream_request(s) < 0) return -10;
     return 0;
@@ -724,7 +726,7 @@ static int play(Stream *s)
 static const char *stop_reason(int r)
 {
     switch (r) {
-    case -2: return "telefonul nu mai răspunde";
+    case -2: return g_watchdog_hit ? "telefonul n-a răspuns 5 secunde" : "legătura s-a rupt";
     case -3: return "date greșite de la telefon";
     case -4: return "imagine prea mare";
     case -5: return "a răspuns alt program, nu PSP Stream";
@@ -739,9 +741,9 @@ static void run_stream(const char *ip, const char *gw)
 {
     Stream s;
     WaitInfo wi;
-    int last_reason = 0, attempts = 0, spin = 0;
-    uint32_t next_try = 0;
-    char bad[40] = "", diag[96] = "";
+    int last_reason = 0, attempts = 0, spin = 0, last_err = 0;
+    uint32_t next_try = 0, last_secs = 0;
+    char bad[40] = "", diag[96] = "", reason[96] = "";
 
     s.buf = g_frame;
     s.sock = -1;
@@ -757,7 +759,12 @@ static void run_stream(const char *ip, const char *gw)
         wi.psp_ip = ip;
         wi.phone_ip = gw;
         wi.code = g_code;
-        wi.last_reason = last_reason ? stop_reason(last_reason) : NULL;
+        if (last_reason == -2 && !g_watchdog_hit)      /* a socket error: show its code */
+            snprintf(reason, sizeof(reason), "%s · după %u s · cod %d", stop_reason(last_reason),
+                     (unsigned)last_secs, last_err);
+        else if (last_reason)
+            snprintf(reason, sizeof(reason), "%s · după %u s", stop_reason(last_reason), (unsigned)last_secs);
+        wi.last_reason = last_reason ? reason : NULL;
         wi.bad = bad;
         wi.diag = attempts ? diag : NULL;
         wi.spin = spin++;
@@ -784,7 +791,10 @@ static void run_stream(const char *ip, const char *gw)
         if (r != 0) continue;
 
         g_last_frame_us = now_us();
+        g_watchdog_hit = 0;
         g_tcp_sock = s.sock;
+        s.err = 0;
+        uint32_t session_t0 = now_us();
         r = stream_handshake(&s, g_code);
         if (r == 0) {
             memcpy(g_token, s.token, 8);
@@ -793,6 +803,8 @@ static void run_stream(const char *ip, const char *gw)
             g_token_ok = 0;
         }
         g_tcp_sock = -1;
+        last_secs = (now_us() - session_t0) / 1000000u;
+        last_err = s.err;
         strcpy(bad, s.bad);
         stream_close(&s);
         last_reason = r;

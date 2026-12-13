@@ -424,8 +424,10 @@ public class MainActivity extends Activity {
                     s.pspAddress != null ? cGreen : cText2);
             setValue(speedValue, s.pspAddress != null && !s.controllerMode && !s.controllerOnly
                     ? s.fps() + " img/s · " + s.kbps() + " KB/s · calitate " + s.currentQuality() : "—", cText2);
-            setValue(padValue, s.inputRate() > 0 ? "Merg" : (s.pspAddress != null ? s.padStatus : "—"),
-                    s.inputRate() > 0 ? cGreen : cText2);
+            // "Merg" only when the virtual gamepad really exists; otherwise say what is wrong
+            boolean padOk = s.padReady() && s.inputRate() > 0;
+            setValue(padValue, padOk ? "Merg" : (s.pspAddress != null ? s.padStatus : "—"),
+                    padOk ? cGreen : (s.pspAddress != null && s.inputRate() > 0 ? cOrange : cText2));
             diagView.setText(s.networkDiagnostics());
         }
 
