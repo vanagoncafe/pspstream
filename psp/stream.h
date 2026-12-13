@@ -1,0 +1,52 @@
+/*
+ * stream.h - network protocol between the PSP and the phone.
+ *
+ * PSP -> phone, TCP port STREAM_TCP_PORT:
+ *     "PSP1" once after connecting, then one byte 'F' per frame wanted.
+ * phone -> PSP, TCP:
+ *     for every 'F': "PSF1" + uint32 little-endian length + JPEG bytes.
+ *     A length of 0 means "screen unchanged, keep the last picture".
+ * PSP -> phone, UDP port STREAM_UDP_PORT, about 60 times a second:
+ *     'P', 1, uint32 little-endian PSP buttons, analog X, analog Y.
+ *
+ * This file only uses standard BSD sockets, so it also builds on a PC
+ * for testing.
+ */
+#ifndef PSPSTREAM_STREAM_H
+#define PSPSTREAM_STREAM_H
+
+#include <stdint.h>
+
+#define STREAM_TCP_PORT 9330
+#define STREAM_UDP_PORT 9331
+#define STREAM_MAX_FRAME (512 * 1024)
+
+typedef struct {
+    int sock;
+    uint8_t *buf;          /* STREAM_MAX_FRAME bytes, owned by the caller */
+} Stream;
+
+/* "192.168.43.1" -> address in network byte order; 0 on a bad string. */
+uint32_t stream_parse_ip(const char *s);
+
+/* Returns 0 when connected. */
+int stream_connect(Stream *s, uint32_t ip, int port);
+
+/* Asks the phone for one more frame. Returns 0 on success. */
+int stream_request(Stream *s);
+
+/* Waits for the next frame. Returns its length (0 = unchanged) or < 0. */
+int stream_receive(Stream *s);
+
+void stream_close(Stream *s);
+
+/* Wakes up a thread blocked in stream_receive() on this socket. */
+void stream_shutdown(int sock);
+
+/* Port number in network byte order, for struct sockaddr_in. */
+uint16_t stream_port_be(int port);
+
+/* Builds the 8-byte input packet. */
+void stream_input_packet(uint8_t pkt[8], uint32_t buttons, int lx, int ly);
+
+#endif

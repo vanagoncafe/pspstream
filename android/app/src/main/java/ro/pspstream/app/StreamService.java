@@ -1,0 +1,290 @@
+package ro.pspstream.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+
+import java.io.IOException;
+import java.util.Arrays;
+
+/**
+ * Runs while streaming: captures the screen, serves pictures to the PSP,
+ * and turns the PSP's buttons into a virtual gamepad.
+ */
+public class StreamService extends Service implements FrameServer.Listener, InputReceiver.Listener {
+
+    static final String ACTION_START = "ro.pspstream.app.START";
+    static final String ACTION_STOP = "ro.pspstream.app.STOP";
+    static final String ACTION_TOGGLE_TOUCH = "ro.pspstream.app.TOGGLE_TOUCH";
+    static final String EXTRA_CODE = "code";
+    static final String EXTRA_DATA = "data";
+
+    static final String PREFS = "settings";
+    static final String PREF_QUALITY = "quality";
+    static final String PREF_BLOCK_TOUCH = "block_touch";
+
+    private static final String CHANNEL = "stream";
+    private static final int NOTIFICATION_ID = 1;
+
+    /** The running service, for the status shown in the app. */
+    static volatile StreamService current;
+    static volatile String lastError;
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final PadMapper mapper = new PadMapper();
+
+    private MediaProjection projection;
+    private ScreenCapture capture;
+    private FrameServer server;
+    private InputReceiver input;
+    private TouchBlocker touch;
+    private PowerManager.WakeLock wakeLock;
+
+    volatile String pspAddress;
+    volatile String padStatus = "aștept butoanele de la PSP";
+    private volatile boolean padReady;
+    private long lastPadAttempt;
+    private byte[] lastReport;
+
+    // ------------------------------------------------------------ lifecycle
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            stopSelf();
+        } else if (ACTION_TOGGLE_TOUCH.equals(action)) {
+            toggleTouch();
+        } else if (ACTION_START.equals(action) && capture == null) {
+            start(intent);
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void start(Intent intent) {
+        lastError = null;
+        createChannel();
+        startForeground(NOTIFICATION_ID, buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+
+        int code = intent.getIntExtra(EXTRA_CODE, 0);
+        Intent data = intent.getParcelableExtra(EXTRA_DATA);
+        MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
+        try {
+            projection = data == null ? null : mpm.getMediaProjection(code, data);
+        } catch (RuntimeException e) {
+            projection = null;
+        }
+        if (projection == null) {
+            fail("Android nu a permis înregistrarea ecranului.");
+            return;
+        }
+        projection.registerCallback(new MediaProjection.Callback() {
+            @Override
+            public void onStop() {
+                main.post(StreamService.this::stopSelf);
+            }
+        }, main);
+
+        SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
+        capture = new ScreenCapture();
+        capture.setQuality(prefs.getInt(PREF_QUALITY, 60));
+        try {
+            capture.start(projection, getResources().getDisplayMetrics().densityDpi);
+        } catch (RuntimeException e) {
+            fail("Nu pot porni captura ecranului: " + e.getMessage());
+            return;
+        }
+
+        server = new FrameServer(Proto.TCP_PORT, capture, this);
+        input = new InputReceiver(Proto.UDP_PORT, this);
+        try {
+            server.start();
+            input.start();
+        } catch (IOException e) {
+            fail("Nu pot deschide portul de rețea: " + e.getMessage());
+            return;
+        }
+
+        PowerManager pm = getSystemService(PowerManager.class);
+        @SuppressWarnings("deprecation")
+        PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "PSPStream:screen");
+        wakeLock = wl;
+        wakeLock.acquire(8 * 60 * 60 * 1000L);
+
+        touch = new TouchBlocker(this);
+        if (prefs.getBoolean(PREF_BLOCK_TOUCH, false)) touch.show();
+
+        Shell.ensureBound(this);
+        current = this;
+        updateNotification();
+    }
+
+    private void fail(String message) {
+        lastError = message;
+        stopSelf();
+    }
+
+    @Override
+    public void onDestroy() {
+        current = null;
+        if (touch != null) touch.hide();
+        if (input != null) input.stop();
+        if (server != null) server.stop();
+        if (capture != null) capture.stop();
+        if (projection != null) {
+            try {
+                projection.stop();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        if (padReady) {
+            padReady = false;
+            new Thread(() -> Shell.call(ShellService.TX_DESTROY_PAD)).start();
+        }
+        capture = null;
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------ PSP events
+
+    @Override
+    public void onClientChanged(String address) {
+        pspAddress = address;
+        main.post(this::updateNotification);
+    }
+
+    @Override
+    public void onPad(int buttons, int lx, int ly) {
+        if (!padReady) {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastPadAttempt < 2000) return;
+            lastPadAttempt = now;
+            main.post(() -> Shell.ensureBound(this));
+            if (!Shell.isBound()) {
+                padStatus = Shell.hasPermission()
+                        ? "pornesc legătura cu Shizuku..."
+                        : "Shizuku nu rulează sau nu are permisiune";
+                return;
+            }
+            String r = Shell.call(ShellService.TX_CREATE_PAD);
+            padReady = "ok".equals(r);
+            padStatus = padReady ? "gamepad activ" : r;
+            lastReport = null;
+            if (!padReady) return;
+        }
+        byte[] report = mapper.map(buttons, lx, ly, SystemClock.uptimeMillis());
+        if (lastReport != null && Arrays.equals(report, lastReport)) return;
+        if (Shell.send(ShellService.TX_PAD_INPUT, report)) {
+            lastReport = report;
+        } else {
+            padReady = false;
+            padStatus = "legătura cu Shizuku s-a pierdut";
+        }
+    }
+
+    // ------------------------------------------------------------ status
+
+    int fps() {
+        FrameServer s = server;
+        return s == null ? 0 : s.fps;
+    }
+
+    int kbps() {
+        FrameServer s = server;
+        return s == null ? 0 : s.kbps;
+    }
+
+    int inputRate() {
+        InputReceiver i = input;
+        return i == null ? 0 : i.packetsPerSecond;
+    }
+
+    boolean touchBlocked() {
+        return touch != null && touch.isShown();
+    }
+
+    void setQuality(int q) {
+        ScreenCapture c = capture;
+        if (c != null) c.setQuality(q);
+    }
+
+    void setTouchBlock(boolean on) {
+        if (touch == null) return;
+        if (on) touch.show();
+        else touch.hide();
+        updateNotification();
+    }
+
+    private void toggleTouch() {
+        if (touch == null) return;
+        boolean on = !touch.isShown();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_BLOCK_TOUCH, on).apply();
+        setTouchBlock(on);
+    }
+
+    // ------------------------------------------------------------ notification
+
+    private void createChannel() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "Transmisie către PSP",
+                NotificationManager.IMPORTANCE_LOW);
+        nm.createNotificationChannel(ch);
+    }
+
+    private PendingIntent serviceIntent(String action, int request) {
+        Intent i = new Intent(this, StreamService.class).setAction(action);
+        return PendingIntent.getService(this, request, i,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+
+    private Notification buildNotification() {
+        Intent open = new Intent(this, MainActivity.class);
+        PendingIntent openPi = PendingIntent.getActivity(this, 0, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        String text = pspAddress != null ? "PSP conectat (" + pspAddress + ")" : "Aștept PSP-ul...";
+        boolean blocked = touchBlocked();
+        Icon icon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("PSP Stream transmite ecranul")
+                .setContentText(text)
+                .setOngoing(true)
+                .setContentIntent(openPi)
+                .addAction(new Notification.Action.Builder(icon, "Oprește", serviceIntent(ACTION_STOP, 1)).build())
+                .addAction(new Notification.Action.Builder(icon,
+                        blocked ? "Permite atingerile" : "Blochează atingerile",
+                        serviceIntent(ACTION_TOGGLE_TOUCH, 2)).build())
+                .build();
+    }
+
+    private void updateNotification() {
+        if (current == null && capture == null) return;
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.notify(NOTIFICATION_ID, buildNotification());
+    }
+
+    static void stop(Context c) {
+        c.startService(new Intent(c, StreamService.class).setAction(ACTION_STOP));
+    }
+}

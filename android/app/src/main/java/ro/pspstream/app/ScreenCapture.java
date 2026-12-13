@@ -1,0 +1,116 @@
+package ro.pspstream.app;
+
+import android.graphics.Bitmap;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.os.Handler;
+import android.os.HandlerThread;
+
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+
+/**
+ * Mirrors the screen into a 480x272 picture and hands out JPEGs of it.
+ * A picture is only compressed when the PSP asks for one.
+ */
+final class ScreenCapture implements FrameSource {
+
+    private final int width = Proto.WIDTH;
+    private final int height = Proto.HEIGHT;
+
+    private final Object lock = new Object();
+    private final ByteArrayOutputStream jpeg = new ByteArrayOutputStream(64 * 1024);
+
+    private HandlerThread thread;
+    private ImageReader reader;
+    private VirtualDisplay display;
+
+    private Bitmap frame;
+    private byte[] pixels;
+    private long seq;
+    private long encodedSeq = -1;
+    private byte[] encoded;
+    private boolean stopped;
+    private volatile int quality = 60;
+
+    void setQuality(int q) {
+        quality = Math.max(20, Math.min(95, q));
+    }
+
+    void start(MediaProjection projection, int dpi) {
+        thread = new HandlerThread("capture");
+        thread.start();
+        Handler handler = new Handler(thread.getLooper());
+        frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        pixels = new byte[width * height * 4];
+        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3);
+        reader.setOnImageAvailableListener(this::onImage, handler);
+        display = projection.createVirtualDisplay("PSPStream", width, height, dpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, handler);
+    }
+
+    void stop() {
+        synchronized (lock) {
+            stopped = true;
+            lock.notifyAll();
+        }
+        if (display != null) display.release();
+        if (reader != null) reader.close();
+        if (thread != null) thread.quitSafely();
+    }
+
+    private void onImage(ImageReader r) {
+        Image img = null;
+        try {
+            img = r.acquireLatestImage();
+            if (img == null) return;
+            Image.Plane plane = img.getPlanes()[0];
+            ByteBuffer buf = plane.getBuffer();
+            int rowStride = plane.getRowStride();
+            int rowBytes = width * 4;
+            synchronized (lock) {
+                if (stopped) return;
+                if (rowStride == rowBytes) {
+                    buf.position(0);
+                    buf.get(pixels, 0, Math.min(pixels.length, buf.remaining()));
+                } else {
+                    for (int y = 0; y < height; y++) {
+                        buf.position(y * rowStride);
+                        buf.get(pixels, y * rowBytes, rowBytes);
+                    }
+                }
+                frame.copyPixelsFromBuffer(ByteBuffer.wrap(pixels));
+                seq++;
+                lock.notifyAll();
+            }
+        } catch (RuntimeException ignored) {
+            // a damaged picture is skipped
+        } finally {
+            if (img != null) img.close();
+        }
+    }
+
+    @Override
+    public Frame waitFrame(long afterSeq, long timeoutMs) throws InterruptedException {
+        synchronized (lock) {
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            while (seq <= afterSeq && !stopped) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0) return null;
+                lock.wait(left);
+            }
+            if (stopped) return null;
+            if (encodedSeq != seq) {
+                jpeg.reset();
+                frame.compress(Bitmap.CompressFormat.JPEG, quality, jpeg);
+                encoded = jpeg.toByteArray();
+                encodedSeq = seq;
+            }
+            return new Frame(encodedSeq, encoded);
+        }
+    }
+}
