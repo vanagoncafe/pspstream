@@ -203,7 +203,8 @@ public class MainActivity extends Activity {
                     : "aștept conectarea").append('\n');
             sb.append("Butoane: ").append(s.inputRate() > 0 ? "primite" : "nu vin încă")
                     .append(" — ").append(s.padStatus).append('\n');
-            sb.append("Atingeri: ").append(s.touchBlocked() ? "blocate" : "permise");
+            sb.append("Atingeri: ").append(s.touchBlocked() ? "blocate" : "permise").append('\n');
+            sb.append(s.networkDiagnostics());
         }
         status.setText(sb.toString());
 

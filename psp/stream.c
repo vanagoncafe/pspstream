@@ -2,14 +2,101 @@
 #include "stream.h"
 
 #include <string.h>
+#include <stdio.h>
+
+#ifdef PSP_BUILD
+/*
+ * On the PSP we call the firmware's own socket functions directly, with
+ * the BSD address layout the firmware expects (length byte first). This
+ * avoids the C library's socket layer.
+ */
+typedef struct {
+    uint8_t len;
+    uint8_t family;
+    uint16_t port;
+    uint32_t addr;
+    uint8_t zero[8];
+} net_addr;
+
+int sceNetInetSocket(int domain, int type, int protocol);
+int sceNetInetConnect(int s, const void *addr, unsigned int addrlen);
+int sceNetInetSend(int s, const void *buf, unsigned int len, int flags);
+int sceNetInetRecv(int s, void *buf, unsigned int len, int flags);
+int sceNetInetSendto(int s, const void *buf, unsigned int len, int flags,
+                     const void *to, unsigned int tolen);
+int sceNetInetClose(int s);
+int sceNetInetShutdown(int s, int how);
+int sceNetInetSetsockopt(int s, int level, int optname, const void *optval, unsigned int optlen);
+int sceNetInetGetErrno(void);
+
+#define N_AF_INET 2
+#define N_SOCK_STREAM 1
+#define N_SOCK_DGRAM 2
+#define N_SOL_SOCKET 0xFFFF
+#define N_SO_RCVBUF 0x1002
+#define N_IPPROTO_TCP 6
+#define N_TCP_NODELAY 1
+
+#define n_socket(t) sceNetInetSocket(N_AF_INET, (t), 0)
+#define n_connect(s, a) sceNetInetConnect((s), (a), sizeof(net_addr))
+#define n_send(s, b, l) sceNetInetSend((s), (b), (unsigned int)(l), 0)
+#define n_recv(s, b, l) sceNetInetRecv((s), (b), (unsigned int)(l), 0)
+#define n_sendto(s, b, l, a) sceNetInetSendto((s), (b), (unsigned int)(l), 0, (a), sizeof(net_addr))
+#define n_close(s) sceNetInetClose(s)
+#define n_shutdown(s) sceNetInetShutdown((s), 2)
+#define n_errno() sceNetInetGetErrno()
+
+static void fill_addr(net_addr *a, uint32_t ip, int port)
+{
+    memset(a, 0, sizeof(*a));
+    a->len = sizeof(*a);
+    a->family = N_AF_INET;
+    a->port = stream_port_be(port);
+    a->addr = ip;
+}
+
+static void tune_tcp(int sock)
+{
+    int one = 1, rcv = 64 * 1024;
+    sceNetInetSetsockopt(sock, N_SOL_SOCKET, N_SO_RCVBUF, &rcv, sizeof(rcv));
+    sceNetInetSetsockopt(sock, N_IPPROTO_TCP, N_TCP_NODELAY, &one, sizeof(one));
+}
+
+#else
+/* Standard sockets, for testing on a PC. */
+#include <errno.h>
 #include <unistd.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#if defined(__has_include)
-#if __has_include(<netinet/tcp.h>)
 #include <netinet/tcp.h>
-#endif
+
+typedef struct sockaddr_in net_addr;
+
+#define N_SOCK_STREAM SOCK_STREAM
+#define N_SOCK_DGRAM SOCK_DGRAM
+#define n_socket(t) socket(AF_INET, (t), 0)
+#define n_connect(s, a) connect((s), (const struct sockaddr *)(a), sizeof(net_addr))
+#define n_send(s, b, l) (int)send((s), (b), (size_t)(l), 0)
+#define n_recv(s, b, l) (int)recv((s), (b), (size_t)(l), 0)
+#define n_sendto(s, b, l, a) (int)sendto((s), (b), (size_t)(l), 0, (const struct sockaddr *)(a), sizeof(net_addr))
+#define n_close(s) close(s)
+#define n_shutdown(s) shutdown((s), SHUT_RDWR)
+#define n_errno() errno
+
+static void fill_addr(net_addr *a, uint32_t ip, int port)
+{
+    memset(a, 0, sizeof(*a));
+    a->sin_family = AF_INET;
+    a->sin_port = stream_port_be(port);
+    a->sin_addr.s_addr = ip;
+}
+
+static void tune_tcp(int sock)
+{
+    int one = 1;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+}
 #endif
 
 uint16_t stream_port_be(int port)
@@ -44,70 +131,71 @@ uint32_t stream_parse_ip(const char *s)
     return v;
 }
 
-static int send_all(int sock, const void *data, int len)
+static int send_all(Stream *s, const void *data, int len)
 {
     const uint8_t *p = (const uint8_t *)data;
     while (len > 0) {
-        int n = (int)send(sock, p, (size_t)len, 0);
-        if (n <= 0) return -1;
+        int n = n_send(s->sock, p, len);
+        if (n <= 0) {
+            s->err = n < 0 ? n_errno() : 0;
+            return -1;
+        }
         p += n;
         len -= n;
     }
     return 0;
 }
 
-static int recv_all(int sock, void *data, int len)
+static int recv_all(Stream *s, void *data, int len)
 {
     uint8_t *p = (uint8_t *)data;
     while (len > 0) {
-        int n = (int)recv(sock, p, (size_t)len, 0);
-        if (n <= 0) return -1;
+        int n = n_recv(s->sock, p, len);
+        if (n <= 0 || n > len) {
+            s->err = n < 0 ? n_errno() : n;
+            return -1;
+        }
         p += n;
         len -= n;
     }
     return 0;
 }
 
+/* Remembers an unexpected answer as hex, for the error screen. */
 static void keep_bad(Stream *s, const uint8_t *h, int n)
 {
-    int i;
-    for (i = 0; i < n && i < (int)sizeof(s->bad) - 1; i++)
-        s->bad[i] = (h[i] >= 32 && h[i] < 127) ? (char)h[i] : '.';
-    s->bad[i] = 0;
+    int i, o = 0;
+    for (i = 0; i < n && o + 4 < (int)sizeof(s->bad); i++)
+        o += snprintf(s->bad + o, sizeof(s->bad) - (size_t)o, i ? " %02X" : "%02X", h[i]);
+    s->bad[o] = 0;
 }
 
 int stream_connect(Stream *s, uint32_t ip, int port)
 {
-    struct sockaddr_in a;
-    int sock, one = 1, rcv = 128 * 1024;
+    net_addr a;
+    int sock;
 
     s->sock = -1;
     s->bad[0] = 0;
-    sock = socket(AF_INET, SOCK_STREAM, 0);
-    if (sock < 0) return -1;
-    memset(&a, 0, sizeof(a));
-    a.sin_family = AF_INET;
-    a.sin_port = stream_port_be(port);
-    a.sin_addr.s_addr = ip;
-#ifdef SO_RCVBUF
-    setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
-#else
-    (void)rcv;
-#endif
-    if (connect(sock, (struct sockaddr *)&a, sizeof(a)) < 0) {
-        close(sock);
+    s->err = 0;
+    sock = n_socket(N_SOCK_STREAM);
+    if (sock < 0) {
+        s->err = n_errno();
+        return -1;
+    }
+    fill_addr(&a, ip, port);
+    if (n_connect(sock, &a) < 0) {
+        s->err = n_errno();
+        n_close(sock);
         return -2;
     }
-#ifdef TCP_NODELAY
-    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-#else
-    (void)one;
-#endif
-    if (send_all(sock, "PSP1", 4) < 0) {
-        close(sock);
+    tune_tcp(sock);
+    s->sock = sock;
+    if (send_all(s, "PSP1", 4) < 0) {
+        n_close(sock);
+        s->sock = -1;
         return -3;
     }
-    s->sock = sock;
     return 0;
 }
 
@@ -115,7 +203,7 @@ int stream_handshake(Stream *s)
 {
     uint8_t h[4];
     if (s->sock < 0) return -1;
-    if (recv_all(s->sock, h, 4) < 0) return -2;
+    if (recv_all(s, h, 4) < 0) return -2;
     if (memcmp(h, "PSS1", 4) != 0) {
         keep_bad(s, h, 4);
         return -5;
@@ -126,7 +214,7 @@ int stream_handshake(Stream *s)
 int stream_request(Stream *s)
 {
     if (s->sock < 0) return -1;
-    return send_all(s->sock, "F", 1);
+    return send_all(s, "F", 1);
 }
 
 int stream_receive(Stream *s)
@@ -134,33 +222,46 @@ int stream_receive(Stream *s)
     uint8_t h[8];
     uint32_t len;
     if (s->sock < 0) return -1;
-    if (recv_all(s->sock, h, 8) < 0) return -2;
+    if (recv_all(s, h, 8) < 0) return -2;
     if (memcmp(h, "PSF1", 4) != 0) {
         keep_bad(s, h, 8);
         return -3;
     }
     len = (uint32_t)h[4] | ((uint32_t)h[5] << 8) | ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
     if (len > STREAM_MAX_FRAME) return -4;
-    if (len && recv_all(s->sock, s->buf, (int)len) < 0) return -2;
+    if (len && recv_all(s, s->buf, (int)len) < 0) return -2;
     return (int)len;
 }
 
 void stream_close(Stream *s)
 {
     if (s->sock >= 0) {
-        stream_shutdown(s->sock);
-        close(s->sock);
+        n_shutdown(s->sock);
+        n_close(s->sock);
     }
     s->sock = -1;
 }
 
 void stream_shutdown(int sock)
 {
-#ifdef SHUT_RDWR
-    shutdown(sock, SHUT_RDWR);
-#else
-    shutdown(sock, 2);
-#endif
+    n_shutdown(sock);
+}
+
+int stream_udp_open(void)
+{
+    return n_socket(N_SOCK_DGRAM);
+}
+
+int stream_udp_send(int sock, uint32_t ip, int port, const void *data, int len)
+{
+    net_addr a;
+    fill_addr(&a, ip, port);
+    return n_sendto(sock, data, len, &a);
+}
+
+void stream_udp_close(int sock)
+{
+    if (sock >= 0) n_close(sock);
 }
 
 void stream_input_packet(uint8_t pkt[8], uint32_t buttons, int lx, int ly)

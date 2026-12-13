@@ -10,8 +10,8 @@
  * PSP -> phone, UDP port STREAM_UDP_PORT, about 60 times a second:
  *     'P', 1, uint32 little-endian PSP buttons, analog X, analog Y.
  *
- * This file only uses standard BSD sockets, so it also builds on a PC
- * for testing.
+ * On the PSP (PSP_BUILD) it calls the firmware's sceNetInet functions
+ * directly; on a PC it uses standard sockets, for testing.
  */
 #ifndef PSPSTREAM_STREAM_H
 #define PSPSTREAM_STREAM_H
@@ -25,7 +25,8 @@
 typedef struct {
     int sock;
     uint8_t *buf;          /* STREAM_MAX_FRAME bytes, owned by the caller */
-    char bad[12];          /* printable copy of an unexpected answer */
+    char bad[40];          /* hex dump of an unexpected answer */
+    int err;               /* last socket error code */
 } Stream;
 
 /* "192.168.43.1" -> address in network byte order; 0 on a bad string. */
@@ -50,6 +51,11 @@ void stream_shutdown(int sock);
 
 /* Port number in network byte order, for struct sockaddr_in. */
 uint16_t stream_port_be(int port);
+
+/* UDP socket for the buttons. stream_udp_send returns < 0 on error. */
+int stream_udp_open(void);
+int stream_udp_send(int sock, uint32_t ip, int port, const void *data, int len);
+void stream_udp_close(int sock);
 
 /* Builds the 8-byte input packet. */
 void stream_input_packet(uint8_t pkt[8], uint32_t buttons, int lx, int ly);

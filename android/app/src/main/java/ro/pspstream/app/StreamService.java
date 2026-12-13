@@ -220,6 +220,23 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         return i == null ? 0 : i.packetsPerSecond;
     }
 
+    /** One line about everything that reached the phone, for troubleshooting. */
+    String networkDiagnostics() {
+        FrameServer f = server;
+        InputReceiver in = input;
+        StringBuilder sb = new StringBuilder();
+        if (f != null) {
+            sb.append("TCP: ").append(f.accepted).append(" conexiuni");
+            if (f.lastPeer != null) sb.append(" (ultima de la ").append(f.lastPeer).append(')');
+            if (f.lastBadHello != null) sb.append(", salut greșit: ").append(f.lastBadHello);
+        }
+        if (in != null) {
+            sb.append("\nUDP: ").append(in.totalPackets).append(" pachete");
+            if (in.lastSender != null) sb.append(" (ultimul de la ").append(in.lastSender).append(')');
+        }
+        return sb.toString();
+    }
+
     boolean touchBlocked() {
         return touch != null && touch.isShown();
     }

@@ -26,6 +26,10 @@ final class InputReceiver {
     /** Packets received during the last second. */
     volatile int packetsPerSecond;
 
+    /** For the status screen: every UDP packet that arrived, valid or not. */
+    volatile int totalPackets;
+    volatile String lastSender;
+
     InputReceiver(int port, Listener listener) {
         this.port = port;
         this.listener = listener;
@@ -63,6 +67,8 @@ final class InputReceiver {
                 p.setLength(buf.length);
                 socket.receive(p);
                 now = System.currentTimeMillis();
+                totalPackets++;
+                lastSender = p.getAddress() != null ? p.getAddress().getHostAddress() : "?";
                 if (p.getLength() >= 8 && buf[0] == 'P' && buf[1] == 1) {
                     int buttons = (buf[2] & 0xFF) | (buf[3] & 0xFF) << 8
                             | (buf[4] & 0xFF) << 16 | (buf[5] & 0xFF) << 24;

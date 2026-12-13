@@ -18,10 +18,6 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
 
 #include "jpeg.h"
 #include "stream.h"
@@ -335,30 +331,31 @@ static int connect_wifi(int id, char *ip, char *gw)
 
 /* ------------------------------------------------------------ input */
 
+static volatile int g_udp_sent = 0;
+static volatile int g_udp_err = 0;
+
 static int input_thread(SceSize args, void *argp)
 {
     int sock = -1;
-    struct sockaddr_in a;
     uint8_t pkt[8];
     SceCtrlData pad;
 
     while (g_running) {
         sceCtrlPeekBufferPositive(&pad, 1);
         if (g_net_ok && g_phone_ip) {
-            if (sock < 0) sock = socket(AF_INET, SOCK_DGRAM, 0);
+            if (sock < 0) sock = stream_udp_open();
             if (sock >= 0) {
-                memset(&a, 0, sizeof(a));
-                a.sin_family = AF_INET;
-                a.sin_port = stream_port_be(STREAM_UDP_PORT);
-                a.sin_addr.s_addr = g_phone_ip;
                 stream_input_packet(pkt, pad.Buttons & SENT_BUTTONS, pad.Lx, pad.Ly);
-                if (sendto(sock, pkt, 8, 0, (struct sockaddr *)&a, sizeof(a)) < 0) {
-                    close(sock);
+                if (stream_udp_send(sock, g_phone_ip, STREAM_UDP_PORT, pkt, 8) < 0) {
+                    g_udp_err++;
+                    stream_udp_close(sock);
                     sock = -1;
+                } else {
+                    g_udp_sent++;
                 }
             }
         } else if (sock >= 0) {
-            close(sock);
+            stream_udp_close(sock);
             sock = -1;
         }
 
@@ -373,7 +370,7 @@ static int input_thread(SceSize args, void *argp)
         }
         sceKernelDelayThread(16000);
     }
-    if (sock >= 0) close(sock);
+    stream_udp_close(sock);
     return 0;
 }
 
@@ -481,11 +478,12 @@ static void draw_wait_screen(const char *ip, const char *gw, int last_reason, co
 static void run_stream(const char *ip, const char *gw)
 {
     Stream s;
-    int last_reason = 0, drawn = 0;
-    char bad[12] = "";
+    int last_reason = 0, drawn = 0, attempts = 0;
+    char bad[40] = "";
     s.buf = g_frame;
     s.sock = -1;
     s.bad[0] = 0;
+    s.err = 0;
 
     while (g_running) {
         int state = 0, r;
@@ -498,7 +496,14 @@ static void run_stream(const char *ip, const char *gw)
         }
         scePowerTick(0);
 
-        if (stream_connect(&s, g_phone_ip, STREAM_TCP_PORT) != 0) {
+        r = stream_connect(&s, g_phone_ip, STREAM_TCP_PORT);
+        attempts++;
+        pspDebugScreenSetOffset(0);
+        pspDebugScreenSetXY(2, 30);
+        pspDebugScreenSetTextColor(COLOR_DIM);
+        pspDebugScreenPrintf("Incerc:%d rez:%d/%d UDP ok:%d err:%d    ",
+                             attempts, r, s.err, g_udp_sent, g_udp_err);
+        if (r != 0) {
             sceKernelDelayThread(1000000);
             continue;
         }

@@ -35,6 +35,11 @@ final class FrameServer {
     volatile int fps;
     volatile int kbps;
 
+    /** For the status screen: every TCP connection that arrived, ours or not. */
+    volatile int accepted;
+    volatile String lastPeer;
+    volatile String lastBadHello;
+
     FrameServer(int port, FrameSource source, Listener listener) {
         this.port = port;
         this.source = source;
@@ -62,6 +67,8 @@ final class FrameServer {
         while (running) {
             try {
                 final Socket s = server.accept();
+                accepted++;
+                lastPeer = s.getInetAddress().getHostAddress();
                 Socket old = client;
                 client = s;
                 closeQuietly(old);
@@ -85,7 +92,11 @@ final class FrameServer {
 
             byte[] hello = new byte[4];
             readFully(in, hello);
-            if (hello[0] != 'P' || hello[1] != 'S' || hello[2] != 'P' || hello[3] != '1') return;
+            if (hello[0] != 'P' || hello[1] != 'S' || hello[2] != 'P' || hello[3] != '1') {
+                lastBadHello = String.format("%02X %02X %02X %02X",
+                        hello[0] & 0xFF, hello[1] & 0xFF, hello[2] & 0xFF, hello[3] & 0xFF);
+                return;
+            }
             out.write(new byte[] {'P', 'S', 'S', '1'});
             out.flush();
             listener.onClientChanged(s.getInetAddress().getHostAddress());

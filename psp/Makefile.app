@@ -4,7 +4,7 @@ TARGET = pspstream_app
 OBJS = main.o jpeg.o stream.o
 
 INCDIR =
-CFLAGS = -O2 -G0 -Wall
+CFLAGS = -O2 -G0 -Wall -DPSP_BUILD
 CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 
