@@ -16,11 +16,13 @@ jobs:
       - name: Build with the PSP toolchain
         run: |
           docker run --rm -v "$PWD/psp:/src" -w /src pspdev/pspdev:latest \
-            sh -c "(command -v make >/dev/null || apk add --no-cache make) && make"
+            sh -c "(command -v make >/dev/null || apk add --no-cache make) && make -f Makefile.app && make"
       - uses: actions/upload-artifact@v4
         with:
           name: psp
-          path: psp/EBOOT.PBP
+          path: |
+            psp/EBOOT.PBP
+            psp/pspstream_app.prx
           if-no-files-found: error
 
   android:
@@ -55,7 +57,7 @@ jobs:
       - name: Package
         run: |
           mkdir -p PSPStream
-          cp out/psp/EBOOT.PBP PSPStream/
+          cp out/psp/EBOOT.PBP out/psp/pspstream_app.prx PSPStream/
           zip -r PSPStream-PSP.zip PSPStream
           cp out/android/app-debug.apk PSPStream.apk
       - uses: softprops/action-gh-release@v2
