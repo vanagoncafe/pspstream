@@ -10,8 +10,8 @@ import java.net.ServerSocket;
 import java.net.Socket;
 
 /**
- * Sends pictures to the PSP. The PSP connects over TCP, says "PSP1", then
- * asks for each picture with one 'F' byte. Every answer is "PSF1", a
+ * Sends pictures to the PSP. The PSP connects over TCP, says "PSP1" and we
+ * answer "PSS1". Then it asks for each picture with one 'F' byte. Every answer is "PSF1", a
  * little-endian length and the JPEG (length 0 = nothing changed).
  */
 final class FrameServer {
@@ -86,6 +86,8 @@ final class FrameServer {
             byte[] hello = new byte[4];
             readFully(in, hello);
             if (hello[0] != 'P' || hello[1] != 'S' || hello[2] != 'P' || hello[3] != '1') return;
+            out.write(new byte[] {'P', 'S', 'S', '1'});
+            out.flush();
             listener.onClientChanged(s.getInetAddress().getHostAddress());
             announced = true;
 

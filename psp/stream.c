@@ -68,12 +68,21 @@ static int recv_all(int sock, void *data, int len)
     return 0;
 }
 
+static void keep_bad(Stream *s, const uint8_t *h, int n)
+{
+    int i;
+    for (i = 0; i < n && i < (int)sizeof(s->bad) - 1; i++)
+        s->bad[i] = (h[i] >= 32 && h[i] < 127) ? (char)h[i] : '.';
+    s->bad[i] = 0;
+}
+
 int stream_connect(Stream *s, uint32_t ip, int port)
 {
     struct sockaddr_in a;
     int sock, one = 1, rcv = 128 * 1024;
 
     s->sock = -1;
+    s->bad[0] = 0;
     sock = socket(AF_INET, SOCK_STREAM, 0);
     if (sock < 0) return -1;
     memset(&a, 0, sizeof(a));
@@ -102,6 +111,18 @@ int stream_connect(Stream *s, uint32_t ip, int port)
     return 0;
 }
 
+int stream_handshake(Stream *s)
+{
+    uint8_t h[4];
+    if (s->sock < 0) return -1;
+    if (recv_all(s->sock, h, 4) < 0) return -2;
+    if (memcmp(h, "PSS1", 4) != 0) {
+        keep_bad(s, h, 4);
+        return -5;
+    }
+    return 0;
+}
+
 int stream_request(Stream *s)
 {
     if (s->sock < 0) return -1;
@@ -114,7 +135,10 @@ int stream_receive(Stream *s)
     uint32_t len;
     if (s->sock < 0) return -1;
     if (recv_all(s->sock, h, 8) < 0) return -2;
-    if (memcmp(h, "PSF1", 4) != 0) return -3;
+    if (memcmp(h, "PSF1", 4) != 0) {
+        keep_bad(s, h, 8);
+        return -3;
+    }
     len = (uint32_t)h[4] | ((uint32_t)h[5] << 8) | ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
     if (len > STREAM_MAX_FRAME) return -4;
     if (len && recv_all(s->sock, s->buf, (int)len) < 0) return -2;

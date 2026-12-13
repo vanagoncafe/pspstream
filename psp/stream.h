@@ -4,6 +4,7 @@
  * PSP -> phone, TCP port STREAM_TCP_PORT:
  *     "PSP1" once after connecting, then one byte 'F' per frame wanted.
  * phone -> PSP, TCP:
+ *     "PSS1" right after the PSP's "PSP1" (proves it is our app answering),
  *     for every 'F': "PSF1" + uint32 little-endian length + JPEG bytes.
  *     A length of 0 means "screen unchanged, keep the last picture".
  * PSP -> phone, UDP port STREAM_UDP_PORT, about 60 times a second:
@@ -17,13 +18,14 @@
 
 #include <stdint.h>
 
-#define STREAM_TCP_PORT 9330
-#define STREAM_UDP_PORT 9331
+#define STREAM_TCP_PORT 38410
+#define STREAM_UDP_PORT 38411
 #define STREAM_MAX_FRAME (512 * 1024)
 
 typedef struct {
     int sock;
     uint8_t *buf;          /* STREAM_MAX_FRAME bytes, owned by the caller */
+    char bad[12];          /* printable copy of an unexpected answer */
 } Stream;
 
 /* "192.168.43.1" -> address in network byte order; 0 on a bad string. */
@@ -31,6 +33,9 @@ uint32_t stream_parse_ip(const char *s);
 
 /* Returns 0 when connected. */
 int stream_connect(Stream *s, uint32_t ip, int port);
+
+/* Waits for the phone's "PSS1". 0 = ok, -5 = some other program answered. */
+int stream_handshake(Stream *s);
 
 /* Asks the phone for one more frame. Returns 0 on success. */
 int stream_request(Stream *s);

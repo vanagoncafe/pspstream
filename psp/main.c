@@ -455,48 +455,66 @@ static const char *stop_reason(int r)
     case -2: return "telefonul nu mai raspunde";
     case -3: return "date gresite de la telefon";
     case -4: return "imagine prea mare";
+    case -5: return "a raspuns alt program, nu PSP Stream";
     case -10: return "nu pot trimite catre telefon";
     default: return "legatura s-a inchis";
     }
 }
 
+static void draw_wait_screen(const char *ip, const char *gw, int last_reason, const char *bad)
+{
+    status_begin();
+    say(COLOR_SEL, "  Conectat la Wi-Fi.\n\n");
+    say(COLOR_DIM, "  IP-ul PSP-ului: %s\n  IP-ul telefonului: %s\n\n", ip, gw);
+    if (last_reason) {
+        say(COLOR_BAD, "  Ultima oprire: %s.", stop_reason(last_reason));
+        if (bad && bad[0]) say(COLOR_BAD, " [%s]", bad);
+        say(COLOR_BAD, "\n\n");
+    }
+    say(COLOR_TEXT, "  Astept aplicatia PSP Stream de pe telefon...\n\n");
+    say(COLOR_DIM, "  Pe telefon: deschide PSP Stream si apasa\n"
+                   "  \"Porneste transmisia\".\n\n"
+                   "  In joc: L + R + SELECT arata viteza.\n"
+                   "  HOME = iesire.\n");
+}
+
 static void run_stream(const char *ip, const char *gw)
 {
     Stream s;
-    int attempt = 0, last_reason = 0;
+    int last_reason = 0, drawn = 0;
+    char bad[12] = "";
     s.buf = g_frame;
     s.sock = -1;
+    s.bad[0] = 0;
 
     while (g_running) {
-        int state = 0;
+        int state = 0, r;
         if (sceNetApctlGetState(&state) < 0 || state != APCTL_GOT_IP) return;
 
-        status_begin();
-        say(COLOR_SEL, "  Conectat la Wi-Fi.\n\n");
-        say(COLOR_DIM, "  IP-ul PSP-ului: %s\n  IP-ul telefonului: %s\n\n", ip, gw);
-        if (last_reason) say(COLOR_BAD, "  Ultima oprire: %s.\n\n", stop_reason(last_reason));
-        say(COLOR_TEXT, "  Astept aplicatia PSP Stream de pe telefon");
-        if (attempt) say(COLOR_TEXT, " (%d)", attempt);
-        say(COLOR_TEXT, "...\n\n");
-        say(COLOR_DIM, "  Pe telefon: deschide PSP Stream si apasa\n"
-                       "  \"Porneste transmisia\".\n\n"
-                       "  In joc: L + R + SELECT arata viteza.\n"
-                       "  HOME = iesire.\n");
+        /* draw once; redrawing every second made the screen flicker */
+        if (!drawn) {
+            draw_wait_screen(ip, gw, last_reason, bad);
+            drawn = 1;
+        }
         scePowerTick(0);
 
         if (stream_connect(&s, g_phone_ip, STREAM_TCP_PORT) != 0) {
-            attempt++;
             sceKernelDelayThread(1000000);
             continue;
         }
-        attempt = 0;
         g_last_frame_us = now_us();
         g_tcp_sock = s.sock;
-        if (stream_request(&s) == 0 && stream_request(&s) == 0) last_reason = play(&s);
-        else last_reason = -10;
+        r = stream_handshake(&s);
+        if (r == 0) {
+            if (stream_request(&s) == 0 && stream_request(&s) == 0) r = play(&s);
+            else r = -10;
+        }
         g_tcp_sock = -1;
+        strcpy(bad, s.bad);
         stream_close(&s);
-        sceKernelDelayThread(500000);
+        last_reason = r;
+        drawn = 0;
+        sceKernelDelayThread(r == -5 ? 3000000 : 500000);
     }
 }
 

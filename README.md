@@ -33,7 +33,7 @@ Dacă îți trimit o versiune nouă, încarci fișierele schimbate tot prin **Ad
 
 1. Descarcă `PSPStream-PSP.zip` pe laptop și dezarhivează-l. Obții folderul `PSPStream`.
 2. Pe PSP: **Settings → USB Connection** și conectează cablul la laptop.
-3. Copiază folderul `PSPStream` în `PSP/GAME/` de pe Memory Stick. Calea finală trebuie să fie `PSP/GAME/PSPStream/EBOOT.PBP`.
+3. Copiază folderul `PSPStream` în `PSP/GAME/` de pe Memory Stick. În `PSP/GAME/PSPStream/` trebuie să fie direct cele două fișiere: `EBOOT.PBP` și `pspstream_app.prx`.
 4. Ieși din modul USB. Aplicația apare în **Game → Memory Stick → PSP Stream**.
 
 ---
