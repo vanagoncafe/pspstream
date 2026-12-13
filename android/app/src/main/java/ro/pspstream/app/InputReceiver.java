@@ -7,8 +7,10 @@ import java.net.InetSocketAddress;
 import java.net.SocketTimeoutException;
 
 /**
- * Receives the PSP's buttons over UDP: 'P', 1, buttons (uint32 LE), X, Y.
- * If packets stop, it reports "nothing pressed" so no button stays stuck.
+ * Receives the PSP's buttons over UDP (16 bytes): 'P', 2, buttons (uint32 LE),
+ * X, Y, session token (8 bytes). Packets that the gate does not accept (wrong
+ * sender or token) are dropped. If packets stop, it reports "nothing pressed"
+ * so no button stays stuck.
  */
 final class InputReceiver {
 
@@ -16,10 +18,16 @@ final class InputReceiver {
         void onPad(int buttons, int lx, int ly);
     }
 
+    /** Says whether a packet (token at offset 8) comes from the paired PSP. */
+    interface Gate {
+        boolean accept(java.net.InetAddress from, byte[] buf, int tokenOffset);
+    }
+
     private static final long SILENCE_MS = 500;
 
     private final int port;
     private final Listener listener;
+    private final Gate gate;
     private volatile boolean running;
     private volatile DatagramSocket socket;
 
@@ -28,11 +36,13 @@ final class InputReceiver {
 
     /** For the status screen: every UDP packet that arrived, valid or not. */
     volatile int totalPackets;
+    volatile int rejectedPackets;
     volatile String lastSender;
 
-    InputReceiver(int port, Listener listener) {
+    InputReceiver(int port, Listener listener, Gate gate) {
         this.port = port;
         this.listener = listener;
+        this.gate = gate;
     }
 
     void start() throws IOException {
@@ -69,13 +79,16 @@ final class InputReceiver {
                 now = System.currentTimeMillis();
                 totalPackets++;
                 lastSender = p.getAddress() != null ? p.getAddress().getHostAddress() : "?";
-                if (p.getLength() >= 8 && buf[0] == 'P' && buf[1] == 1) {
+                if (p.getLength() >= 16 && buf[0] == 'P' && buf[1] == 2
+                        && gate.accept(p.getAddress(), buf, 8)) {
                     int buttons = (buf[2] & 0xFF) | (buf[3] & 0xFF) << 8
                             | (buf[4] & 0xFF) << 16 | (buf[5] & 0xFF) << 24;
                     last = now;
                     active = true;
                     count++;
                     listener.onPad(buttons, buf[6] & 0xFF, buf[7] & 0xFF);
+                } else {
+                    rejectedPackets++;
                 }
             } catch (SocketTimeoutException e) {
                 now = System.currentTimeMillis();

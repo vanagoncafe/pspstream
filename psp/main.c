@@ -167,23 +167,72 @@ static void setup_cfg_path(int argc, char *argv[])
     }
 }
 
-static int load_pref(void)
+static int g_pref_id = -1;
+static char g_code[8] = "";          /* 6-digit pairing code, "" = not set */
+
+static int valid_code(const char *c)
 {
-    int id = -1;
-    FILE *f = fopen(g_cfg_path, "r");
-    if (f) {
-        if (fscanf(f, "%d", &id) != 1) id = -1;
-        fclose(f);
-    }
-    return id;
+    int i;
+    if (strlen(c) != 6) return 0;
+    for (i = 0; i < 6; i++)
+        if (c[i] < '0' || c[i] > '9') return 0;
+    return 1;
 }
 
-static void save_pref(int id)
+static void load_prefs(void)
+{
+    FILE *f = fopen(g_cfg_path, "r");
+    g_pref_id = -1;
+    g_code[0] = 0;
+    if (f) {
+        char code[16] = "";
+        if (fscanf(f, "%d %15s", &g_pref_id, code) < 1) g_pref_id = -1;
+        if (valid_code(code)) strcpy(g_code, code);
+        fclose(f);
+    }
+}
+
+static void save_prefs(void)
 {
     FILE *f = fopen(g_cfg_path, "w");
     if (f) {
-        fprintf(f, "%d\n", id);
+        fprintf(f, "%d %s\n", g_pref_id, g_code[0] ? g_code : "-");
         fclose(f);
+    }
+}
+
+/* ------------------------------------------------------------ pairing code */
+
+/* Lets the user type the 6-digit code shown in the phone app. */
+static void enter_code(const char *why)
+{
+    int digits[6] = {0, 0, 0, 0, 0, 0}, pos = 0, i;
+    if (valid_code(g_code))
+        for (i = 0; i < 6; i++) digits[i] = g_code[i] - '0';
+
+    while (g_running) {
+        uint32_t b;
+        status_begin();
+        if (why) say(COLOR_BAD, "  %s\n\n", why);
+        say(COLOR_TEXT, "  Introdu codul de 6 cifre afisat in aplicatia\n"
+                        "  PSP Stream de pe telefon:\n\n        ");
+        for (i = 0; i < 6; i++)
+            say(i == pos ? COLOR_SEL : COLOR_TEXT, i == pos ? "[%d]" : " %d ", digits[i]);
+        say(COLOR_DIM, "\n\n  SUS / JOS = schimba cifra\n"
+                       "  STANGA / DREAPTA = alta cifra\n"
+                       "  X = gata\n\n"
+                       "  Codul se tine minte; il introduci o singura data.\n");
+        b = wait_buttons(PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT | PSP_CTRL_CROSS);
+        if (b & PSP_CTRL_UP) digits[pos] = (digits[pos] + 1) % 10;
+        else if (b & PSP_CTRL_DOWN) digits[pos] = (digits[pos] + 9) % 10;
+        else if (b & PSP_CTRL_LEFT) pos = (pos + 5) % 6;
+        else if (b & PSP_CTRL_RIGHT) pos = (pos + 1) % 6;
+        else if (b & PSP_CTRL_CROSS) {
+            for (i = 0; i < 6; i++) g_code[i] = (char)('0' + digits[i]);
+            g_code[6] = 0;
+            save_prefs();
+            return;
+        }
     }
 }
 
@@ -333,20 +382,22 @@ static int connect_wifi(int id, char *ip, char *gw)
 
 static volatile int g_udp_sent = 0;
 static volatile int g_udp_err = 0;
+static uint8_t g_token[8];
+static volatile int g_token_ok = 0;      /* set while a paired session runs */
 
 static int input_thread(SceSize args, void *argp)
 {
     int sock = -1;
-    uint8_t pkt[8];
+    uint8_t pkt[STREAM_INPUT_SIZE];
     SceCtrlData pad;
 
     while (g_running) {
         sceCtrlPeekBufferPositive(&pad, 1);
-        if (g_net_ok && g_phone_ip) {
+        if (g_net_ok && g_phone_ip && g_token_ok) {
             if (sock < 0) sock = stream_udp_open();
             if (sock >= 0) {
-                stream_input_packet(pkt, pad.Buttons & SENT_BUTTONS, pad.Lx, pad.Ly);
-                if (stream_udp_send(sock, g_phone_ip, STREAM_UDP_PORT, pkt, 8) < 0) {
+                stream_input_packet(pkt, pad.Buttons & SENT_BUTTONS, pad.Lx, pad.Ly, g_token);
+                if (stream_udp_send(sock, g_phone_ip, STREAM_UDP_PORT, pkt, STREAM_INPUT_SIZE) < 0) {
                     g_udp_err++;
                     stream_udp_close(sock);
                     sock = -1;
@@ -453,6 +504,8 @@ static const char *stop_reason(int r)
     case -3: return "date gresite de la telefon";
     case -4: return "imagine prea mare";
     case -5: return "a raspuns alt program, nu PSP Stream";
+    case -6: return "cod de asociere gresit";
+    case -7: return "prea multe coduri gresite, telefonul asteapta un minut";
     case -10: return "nu pot trimite catre telefon";
     default: return "legatura s-a inchis";
     }
@@ -471,8 +524,10 @@ static void draw_wait_screen(const char *ip, const char *gw, int last_reason, co
     say(COLOR_TEXT, "  Astept aplicatia PSP Stream de pe telefon...\n\n");
     say(COLOR_DIM, "  Pe telefon: deschide PSP Stream si apasa\n"
                    "  \"Porneste transmisia\".\n\n"
+                   "  Cod de asociere salvat: %s\n"
+                   "  SELECT = schimba codul.\n\n"
                    "  In joc: L + R + SELECT arata viteza.\n"
-                   "  HOME = iesire.\n");
+                   "  HOME = iesire.\n", g_code);
 }
 
 static void run_stream(const char *ip, const char *gw)
@@ -496,6 +551,16 @@ static void run_stream(const char *ip, const char *gw)
         }
         scePowerTick(0);
 
+        {
+            SceCtrlData pad;
+            sceCtrlPeekBufferPositive(&pad, 1);
+            if (pad.Buttons & PSP_CTRL_SELECT) {
+                enter_code(NULL);
+                drawn = 0;
+                continue;
+            }
+        }
+
         r = stream_connect(&s, g_phone_ip, STREAM_TCP_PORT);
         attempts++;
         pspDebugScreenSetOffset(0);
@@ -509,17 +574,24 @@ static void run_stream(const char *ip, const char *gw)
         }
         g_last_frame_us = now_us();
         g_tcp_sock = s.sock;
-        r = stream_handshake(&s);
+        r = stream_handshake(&s, g_code);
         if (r == 0) {
+            memcpy(g_token, s.token, 8);
+            g_token_ok = 1;
             if (stream_request(&s) == 0 && stream_request(&s) == 0) r = play(&s);
             else r = -10;
+            g_token_ok = 0;
         }
         g_tcp_sock = -1;
         strcpy(bad, s.bad);
         stream_close(&s);
         last_reason = r;
         drawn = 0;
-        sceKernelDelayThread(r == -5 ? 3000000 : 500000);
+        if (r == -6) {
+            enter_code("Codul nu se potriveste. Uita-te in aplicatia de pe telefon.");
+            continue;
+        }
+        sceKernelDelayThread(r == -7 ? 10000000 : (r == -5 ? 3000000 : 500000));
     }
 }
 
@@ -554,12 +626,17 @@ int main(int argc, char *argv[])
     thid = sceKernelCreateThread("input", input_thread, 0x12, 0x4000, PSP_THREAD_ATTR_USER, NULL);
     if (thid >= 0) sceKernelStartThread(thid, 0, NULL);
 
-    preferred = load_pref();
+    load_prefs();
+    if (!valid_code(g_code)) enter_code(NULL);
+    preferred = g_pref_id;
     while (g_running) {
         char ip[32], gw[32];
         int id = choose_config(preferred, ask);
         if (id < 0) break;
-        if (id != preferred) save_pref(id);
+        if (id != g_pref_id) {
+            g_pref_id = id;
+            save_prefs();
+        }
         preferred = id;
 
         r = connect_wifi(id, ip, gw);

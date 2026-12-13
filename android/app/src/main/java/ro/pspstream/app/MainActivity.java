@@ -43,6 +43,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
 
     private TextView status;
+    private TextView codeView;
     private Button shizukuButton, overlayButton, screenButton, startButton, qualityButton;
     private CheckBox touchBox;
 
@@ -91,9 +92,21 @@ public class MainActivity extends Activity {
         subtitle.setPadding(0, 0, 0, dp(12));
         box.addView(subtitle);
 
+        codeView = new TextView(this);
+        codeView.setTextSize(22);
+        codeView.setTypeface(Typeface.DEFAULT_BOLD);
+        codeView.setPadding(0, 0, 0, dp(4));
+        box.addView(codeView);
+        addButton(box, "Cod nou (PSP-ul trebuie să-l introducă din nou)", v -> {
+            String c = Pairing.newCode(this);
+            StreamService s = StreamService.current;
+            if (s != null) s.setPairingCode(c);
+            refresh();
+        });
+
         status = new TextView(this);
         status.setTextSize(15);
-        status.setPadding(0, 0, 0, dp(12));
+        status.setPadding(0, dp(12), 0, dp(12));
         box.addView(status);
 
         shizukuButton = addButton(box, "1. Permite accesul Shizuku (pentru butoane)", v -> askShizuku());
@@ -116,16 +129,22 @@ public class MainActivity extends Activity {
         TextView help = new TextView(this);
         help.setPadding(0, dp(16), 0, 0);
         help.setText("Cum se folosește:\n"
-                + "• Pornește hotspotul (2,4 GHz, fără parolă) și conectează PSP-ul la el.\n"
-                + "• Pornește Shizuku (prin Depanare wireless), apoi pașii 1 și 2 o singură dată.\n"
-                + "• Pasul 3 (opțional, recomandat): face ecranul 16:9, ca jocul să umple ecranul PSP-ului. "
+                + "1. Pornește hotspotul (2,4 GHz, fără parolă).\n"
+                + "2. Pornește Shizuku (prin Depanare wireless). Pașii 1 și 2 din aplicație îi faci o singură dată.\n"
+                + "3. Opțional, recomandat: „Ecran 16:9”, ca jocul să umple ecranul PSP-ului. "
                 + "Pornește-l înainte să deschizi Stardew. Apasă din nou ca să revii la normal.\n"
-                + "• Pasul 4: alege „Întregul ecran” sau Stardew Valley.\n"
-                + "• Pe PSP pornește PSP Stream din Game > Memory Stick.\n"
-                + "• Deschide Stardew Valley. Gata, te joci pe PSP.\n\n"
+                + "4. Deschide Stardew Valley, apoi revino aici.\n"
+                + "5. „Pornește transmisia” → „Permite accesul la o aplicație” → Stardew Valley. "
+                + "Așa la PSP ajunge doar jocul, fără notificări sau alte aplicații.\n"
+                + "6. Pe PSP pornește PSP Stream (Game > Memory Stick). Prima dată îți cere codul "
+                + "de mai sus; îl introduci cu săgețile și X.\n"
+                + "7. Întoarce-te în Stardew și joacă-te pe PSP.\n\n"
                 + "Butoane: X = A, O = B, pătrat = X, triunghi = Y, L/R = LB/RB, "
                 + "START = Start, SELECT = Back, SELECT+L = LT, SELECT+R = RT.\n"
-                + "Oprești din notificare.");
+                + "Oprești din notificare.\n\n"
+                + "Siguranță: doar PSP-ul care știe codul vede ecranul și poate trimite butoane; "
+                + "conexiunile venite prin Wi-Fi-ul de acasă sau prin datele mobile sunt refuzate. "
+                + "Pornește hotspotul doar cât te joci.");
         box.addView(help);
 
         ScrollView scroll = new ScrollView(this);
@@ -181,6 +200,8 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
+        String code = Pairing.code(this);
+        codeView.setText("Cod pentru PSP: " + code.substring(0, 3) + " " + code.substring(3));
         StringBuilder sb = new StringBuilder();
 
         boolean shizuku = Shell.shizukuRunning();

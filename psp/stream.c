@@ -1,5 +1,6 @@
 /* stream.c - see stream.h */
 #include "stream.h"
+#include "sha256.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -191,7 +192,7 @@ int stream_connect(Stream *s, uint32_t ip, int port)
     }
     tune_tcp(sock);
     s->sock = sock;
-    if (send_all(s, "PSP1", 4) < 0) {
+    if (send_all(s, "PSP2", 4) < 0) {
         n_close(sock);
         s->sock = -1;
         return -3;
@@ -199,15 +200,28 @@ int stream_connect(Stream *s, uint32_t ip, int port)
     return 0;
 }
 
-int stream_handshake(Stream *s)
+int stream_handshake(Stream *s, const char *code)
 {
-    uint8_t h[4];
+    uint8_t h[4], nonce[16 + 9], mac[32];
     if (s->sock < 0) return -1;
     if (recv_all(s, h, 4) < 0) return -2;
-    if (memcmp(h, "PSS1", 4) != 0) {
+    if (memcmp(h, "BLK!", 4) == 0) return -7;
+    if (memcmp(h, "PSS2", 4) != 0) {
         keep_bad(s, h, 4);
         return -5;
     }
+    if (recv_all(s, nonce, 16) < 0) return -2;
+    memcpy(nonce + 16, "PSPSTREAM", 9);
+    hmac_sha256((const uint8_t *)code, (int)strlen(code), nonce, 16 + 9, mac);
+    if (send_all(s, mac, 32) < 0) return -2;
+    if (recv_all(s, h, 4) < 0) return -2;
+    if (memcmp(h, "NO!!", 4) == 0) return -6;
+    if (memcmp(h, "BLK!", 4) == 0) return -7;
+    if (memcmp(h, "OK!!", 4) != 0) {
+        keep_bad(s, h, 4);
+        return -5;
+    }
+    if (recv_all(s, s->token, 8) < 0) return -2;
     return 0;
 }
 
@@ -264,14 +278,16 @@ void stream_udp_close(int sock)
     if (sock >= 0) n_close(sock);
 }
 
-void stream_input_packet(uint8_t pkt[8], uint32_t buttons, int lx, int ly)
+void stream_input_packet(uint8_t pkt[STREAM_INPUT_SIZE], uint32_t buttons, int lx, int ly,
+                         const uint8_t token[8])
 {
     pkt[0] = 'P';
-    pkt[1] = 1;
+    pkt[1] = 2;
     pkt[2] = (uint8_t)buttons;
     pkt[3] = (uint8_t)(buttons >> 8);
     pkt[4] = (uint8_t)(buttons >> 16);
     pkt[5] = (uint8_t)(buttons >> 24);
     pkt[6] = (uint8_t)lx;
     pkt[7] = (uint8_t)ly;
+    memcpy(pkt + 8, token, 8);
 }

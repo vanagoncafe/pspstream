@@ -5,45 +5,85 @@ import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.ArrayDeque;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Sends pictures to the PSP. The PSP connects over TCP, says "PSP1" and we
- * answer "PSS1". Then it asks for each picture with one 'F' byte. Every answer is "PSF1", a
- * little-endian length and the JPEG (length 0 = nothing changed).
+ * Sends pictures to the paired PSP (protocol in psp/stream.h).
+ *
+ * Security:
+ * - a connection must prove the 6-digit pairing code (HMAC challenge, the
+ *   code itself never travels over the air);
+ * - after 5 wrong codes in a minute, everyone is refused for a minute;
+ * - connections that arrive through the phone's own Wi-Fi or mobile data
+ *   (anything but the hotspot) are refused;
+ * - button packets are accepted only with the session token of the paired PSP.
  */
 final class FrameServer {
 
     interface Listener {
-        /** Called with the PSP's address when it connects, null when it leaves. */
+        /** Called with the PSP's address when it is paired, null when it leaves. */
         void onClientChanged(String address);
     }
 
+    /** Decides whether a connection that reached this local address is allowed. */
+    interface AddressFilter {
+        boolean allowed(InetAddress local);
+    }
+
     private static final long WAIT_MS = 250;
+    private static final int MAX_FAILURES = 5;
+    private static final long FAILURE_WINDOW_MS = 60_000;
+    private static final int MAX_PENDING = 4;
 
     private final int port;
     private final FrameSource source;
     private final Listener listener;
+    private final AddressFilter filter;
+    private final SecureRandom random = new SecureRandom();
+    private final ArrayDeque<Long> failures = new ArrayDeque<>();
+    private final AtomicInteger pending = new AtomicInteger();
 
+    private volatile byte[] code;
     private volatile boolean running;
     private volatile ServerSocket server;
     private volatile Socket client;
+    private volatile InetAddress clientAddress;
+    private volatile byte[] clientToken;
 
     /** Pictures and kilobytes sent during the last second. */
     volatile int fps;
     volatile int kbps;
 
-    /** For the status screen: every TCP connection that arrived, ours or not. */
+    /** For the status screen. */
     volatile int accepted;
+    volatile int refusedNetwork;
+    volatile int refusedCode;
     volatile String lastPeer;
     volatile String lastBadHello;
 
-    FrameServer(int port, FrameSource source, Listener listener) {
+    FrameServer(int port, FrameSource source, Listener listener, String pairingCode, AddressFilter filter) {
         this.port = port;
         this.source = source;
         this.listener = listener;
+        this.filter = filter;
+        setCode(pairingCode);
+    }
+
+    /** A new code disconnects the current PSP. */
+    void setCode(String pairingCode) {
+        code = pairingCode.getBytes(StandardCharsets.US_ASCII);
+        closeQuietly(client);
     }
 
     void start() throws IOException {
@@ -63,15 +103,27 @@ final class FrameServer {
         closeQuietly(client);
     }
 
+    /** True for a button packet from the paired PSP with the current token. */
+    boolean authorized(InetAddress from, byte[] buf, int offset) {
+        InetAddress addr = clientAddress;
+        byte[] token = clientToken;
+        if (addr == null || token == null || from == null || !addr.equals(from)) return false;
+        int diff = 0;
+        for (int i = 0; i < token.length; i++) diff |= token[i] ^ buf[offset + i];
+        return diff == 0;
+    }
+
     private void acceptLoop() {
         while (running) {
             try {
                 final Socket s = server.accept();
                 accepted++;
                 lastPeer = s.getInetAddress().getHostAddress();
-                Socket old = client;
-                client = s;
-                closeQuietly(old);
+                if (pending.incrementAndGet() > MAX_PENDING) {
+                    pending.decrementAndGet();
+                    closeQuietly(s);
+                    continue;
+                }
                 Thread t = new Thread(() -> serve(s), "psp-client");
                 t.setDaemon(true);
                 t.start();
@@ -82,25 +134,83 @@ final class FrameServer {
         }
     }
 
+    private synchronized boolean blocked() {
+        long now = System.currentTimeMillis();
+        while (!failures.isEmpty() && now - failures.peekFirst() > FAILURE_WINDOW_MS) failures.pollFirst();
+        return failures.size() >= MAX_FAILURES;
+    }
+
+    private synchronized void addFailure() {
+        failures.addLast(System.currentTimeMillis());
+    }
+
+    private byte[] expectedMac(byte[] nonce) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(code, "HmacSHA256"));
+        mac.update(nonce);
+        mac.update("PSPSTREAM".getBytes(StandardCharsets.US_ASCII));
+        return mac.doFinal();
+    }
+
     private void serve(Socket s) {
-        boolean announced = false;
+        boolean paired = false;
+        boolean counted = true;
         try {
+            if (filter != null && !filter.allowed(s.getLocalAddress())) {
+                refusedNetwork++;
+                return;
+            }
             s.setTcpNoDelay(true);
-            s.setSoTimeout(20000);
+            s.setSoTimeout(5000);
             InputStream in = new BufferedInputStream(s.getInputStream());
             OutputStream out = new BufferedOutputStream(s.getOutputStream(), 64 * 1024);
 
             byte[] hello = new byte[4];
             readFully(in, hello);
-            if (hello[0] != 'P' || hello[1] != 'S' || hello[2] != 'P' || hello[3] != '1') {
+            if (hello[0] != 'P' || hello[1] != 'S' || hello[2] != 'P' || hello[3] != '2') {
                 lastBadHello = String.format("%02X %02X %02X %02X",
                         hello[0] & 0xFF, hello[1] & 0xFF, hello[2] & 0xFF, hello[3] & 0xFF);
                 return;
             }
-            out.write(new byte[] {'P', 'S', 'S', '1'});
+            if (blocked()) {
+                out.write(new byte[] {'B', 'L', 'K', '!'});
+                out.flush();
+                return;
+            }
+
+            byte[] nonce = new byte[16];
+            random.nextBytes(nonce);
+            out.write(new byte[] {'P', 'S', 'S', '2'});
+            out.write(nonce);
             out.flush();
+
+            byte[] answer = new byte[32];
+            readFully(in, answer);
+            if (!MessageDigest.isEqual(answer, expectedMac(nonce))) {
+                addFailure();
+                refusedCode++;
+                out.write(new byte[] {'N', 'O', '!', '!'});
+                out.flush();
+                return;
+            }
+
+            byte[] token = new byte[8];
+            random.nextBytes(token);
+            out.write(new byte[] {'O', 'K', '!', '!'});
+            out.write(token);
+            out.flush();
+
+            // this PSP is now the paired one
+            Socket old = client;
+            client = s;
+            clientAddress = s.getInetAddress();
+            clientToken = token;
+            closeQuietly(old);
+            pending.decrementAndGet();
+            counted = false;
+            paired = true;
+            s.setSoTimeout(20000);
             listener.onClientChanged(s.getInetAddress().getHostAddress());
-            announced = true;
 
             byte[] header = {'P', 'S', 'F', '1', 0, 0, 0, 0};
             long lastSeq = 0;
@@ -139,13 +249,18 @@ final class FrameServer {
                 }
             }
         } catch (IOException ignored) {
-            // PSP left or the connection broke
+            // PSP left, the connection broke, or it was too slow to answer
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            // HMAC not available; treat as a failed handshake
         } finally {
+            if (counted) pending.decrementAndGet();
             closeQuietly(s);
-            if (client == s) client = null;
-            if (announced && client == null) {
+            if (paired && client == s) {
+                client = null;
+                clientAddress = null;
+                clientToken = null;
                 fps = 0;
                 kbps = 0;
                 listener.onClientChanged(null);

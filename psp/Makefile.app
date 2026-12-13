@@ -1,7 +1,7 @@
 # The real app, built as a module that the small loader (EBOOT.PBP) starts
 # after the PSP's network modules are loaded.
 TARGET = pspstream_app
-OBJS = main.o jpeg.o stream.o
+OBJS = main.o jpeg.o stream.o sha256.o
 
 INCDIR =
 CFLAGS = -O2 -G0 -Wall -DPSP_BUILD

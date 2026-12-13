@@ -12,6 +12,10 @@ import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -19,6 +23,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 
 import java.io.IOException;
+import java.net.InetAddress;
 import java.util.Arrays;
 
 /**
@@ -115,8 +120,8 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
             return;
         }
 
-        server = new FrameServer(Proto.TCP_PORT, capture, this);
-        input = new InputReceiver(Proto.UDP_PORT, this);
+        server = new FrameServer(Proto.TCP_PORT, capture, this, Pairing.code(this), this::fromHotspot);
+        input = new InputReceiver(Proto.UDP_PORT, this, server::authorized);
         try {
             server.start();
             input.start();
@@ -164,6 +169,32 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         }
         capture = null;
         super.onDestroy();
+    }
+
+    /**
+     * Only the hotspot may reach us: refuse connections that arrived through
+     * the phone's own Wi-Fi or mobile data (its default network).
+     */
+    private boolean fromHotspot(InetAddress local) {
+        try {
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            Network n = cm.getActiveNetwork();
+            if (n == null) return true;
+            LinkProperties lp = cm.getLinkProperties(n);
+            if (lp == null) return true;
+            for (LinkAddress la : lp.getLinkAddresses()) {
+                if (la.getAddress().equals(local)) return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** A new pairing code; the PSP must type it again. */
+    void setPairingCode(String code) {
+        FrameServer s = server;
+        if (s != null) s.setCode(code);
     }
 
     // ------------------------------------------------------------ PSP events
@@ -226,13 +257,15 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         InputReceiver in = input;
         StringBuilder sb = new StringBuilder();
         if (f != null) {
-            sb.append("TCP: ").append(f.accepted).append(" conexiuni");
+            sb.append("Conexiuni: ").append(f.accepted);
             if (f.lastPeer != null) sb.append(" (ultima de la ").append(f.lastPeer).append(')');
-            if (f.lastBadHello != null) sb.append(", salut greșit: ").append(f.lastBadHello);
+            if (f.refusedNetwork > 0) sb.append(", refuzate (altă rețea): ").append(f.refusedNetwork);
+            if (f.refusedCode > 0) sb.append(", cod greșit: ").append(f.refusedCode);
+            if (f.lastBadHello != null) sb.append(", salut necunoscut: ").append(f.lastBadHello);
         }
         if (in != null) {
-            sb.append("\nUDP: ").append(in.totalPackets).append(" pachete");
-            if (in.lastSender != null) sb.append(" (ultimul de la ").append(in.lastSender).append(')');
+            sb.append("\nPachete butoane: ").append(in.totalPackets);
+            if (in.rejectedPackets > 0) sb.append(", respinse: ").append(in.rejectedPackets);
         }
         return sb.toString();
     }

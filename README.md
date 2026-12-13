@@ -58,12 +58,14 @@ Dacă îți trimit o versiune nouă, încarci fișierele schimbate tot prin **Ad
 ## Pasul D – Joaca
 
 1. Pornește **hotspotul** telefonului: fără parolă (Niciuna), 2,4 GHz. PSP-ul are deja conexiunea salvată.
-2. Pe PSP pornește **PSP Stream**. Se conectează și scrie „Astept aplicatia PSP Stream de pe telefon”.
-3. Pe telefon, în PSP Stream:
-   - **3. Ecran 16:9** (recomandat): jocul va umple tot ecranul PSP-ului. Pornește-l **înainte** să deschizi Stardew.
-   - **4. Pornește transmisia** → alege **Întregul ecran** → Pornește.
-4. Deschide **Stardew Valley**. Imaginea apare pe PSP și te joci cu butoanele lui.
-5. Bifa **Blochează atingerile (mod buzunar)** oprește atingerile accidentale când telefonul e în buzunar. O poți schimba și din notificare.
+2. Pe telefon, în PSP Stream:
+   - **Ecran 16:9** (recomandat): jocul va umple tot ecranul PSP-ului. Pornește-l **înainte** să deschizi Stardew.
+3. Deschide **Stardew Valley**, apoi revino în PSP Stream.
+4. Apasă **Pornește transmisia** → **Permite accesul la o aplicație** → **Stardew Valley**. Așa la PSP ajunge doar jocul, fără notificări sau alte aplicații.
+5. Pe PSP pornește **PSP Stream**.
+   - **Prima dată** îți cere **codul de 6 cifre** afișat sus în aplicația de pe telefon. Îl introduci cu săgețile (SUS/JOS schimbă cifra, STÂNGA/DREAPTA mută) și **X**. PSP-ul îl ține minte.
+6. Întoarce-te în Stardew. Imaginea apare pe PSP și te joci cu butoanele lui.
+7. Bifa **Blochează atingerile (mod buzunar)** oprește atingerile accidentale când telefonul e în buzunar. O poți schimba și din notificare.
 
 **Butoane:**
 
@@ -99,3 +101,16 @@ Pe PSP, **L + R + SELECT** afișează viteza (imagini pe secundă). **HOME** în
 | Eroare la compilare pe GitHub | Fă o poză la eroarea din fila Actions și trimite-mi-o. |
 
 Bateria se consumă mai repede: hotspotul, ecranul pornit și transmisia lucrează în același timp.
+
+---
+
+## Siguranță
+
+- Aplicația nu cere acces la contacte, SMS-uri, poze, fișiere, locație sau conturi și nu trimite nimic pe internet.
+- Doar PSP-ul care știe **codul de 6 cifre** primește imaginea și poate trimite butoane. Codul nu circulă prin aer; PSP-ul doar dovedește că îl știe.
+- După 5 coduri greșite într-un minut, telefonul refuză pe toată lumea timp de un minut.
+- Conexiunile venite prin Wi-Fi-ul de acasă sau prin datele mobile sunt refuzate; acceptă doar hotspotul.
+- Butoanele sunt acceptate doar de la PSP-ul asociat, cu o cheie nouă la fiecare conectare.
+- Hotspotul fără parolă nu e criptat, așa că alege la transmisie doar **Stardew Valley**, nu tot ecranul, și pornește hotspotul doar cât te joci.
+- Dacă vrei să schimbi codul, apasă **Cod nou** în aplicație; pe PSP apeși **SELECT** pe ecranul de așteptare și îl introduci pe cel nou.
+- Instalează `PSPStream.apk` doar din pagina ta de Releases.

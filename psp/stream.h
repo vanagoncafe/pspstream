@@ -1,17 +1,24 @@
 /*
- * stream.h - network protocol between the PSP and the phone.
+ * stream.h - network protocol between the PSP and the phone (version 2).
  *
- * PSP -> phone, TCP port STREAM_TCP_PORT:
- *     "PSP1" once after connecting, then one byte 'F' per frame wanted.
- * phone -> PSP, TCP:
- *     "PSS1" right after the PSP's "PSP1" (proves it is our app answering),
- *     for every 'F': "PSF1" + uint32 little-endian length + JPEG bytes.
- *     A length of 0 means "screen unchanged, keep the last picture".
- * PSP -> phone, UDP port STREAM_UDP_PORT, about 60 times a second:
- *     'P', 1, uint32 little-endian PSP buttons, analog X, analog Y.
+ * TCP, port STREAM_TCP_PORT:
+ *   PSP   -> "PSP2"
+ *   phone -> "PSS2" + 16 random bytes (nonce)          or "BLK!" (too many
+ *                                                          wrong codes)
+ *   PSP   -> HMAC-SHA256(pairing code, nonce + "PSPSTREAM"), 32 bytes
+ *   phone -> "OK!!" + 8-byte session token             or "NO!!" (wrong code)
+ *   then the PSP asks for each picture with one byte 'F', and the phone
+ *   answers "PSF1" + uint32 little-endian length + JPEG (0 = unchanged).
  *
- * On the PSP (PSP_BUILD) it calls the firmware's sceNetInet functions
- * directly; on a PC it uses standard sockets, for testing.
+ * UDP, port STREAM_UDP_PORT, about 60 times a second (16 bytes):
+ *   'P', 2, uint32 LE buttons, analog X, analog Y, session token (8 bytes).
+ *   The phone ignores packets without the current token.
+ *
+ * The pairing code (6 digits) is shown in the phone app and typed once on
+ * the PSP; it is never sent over the air.
+ *
+ * On the PSP (PSP_BUILD) the firmware's sceNetInet functions are called
+ * directly; on a PC standard sockets are used, for testing.
  */
 #ifndef PSPSTREAM_STREAM_H
 #define PSPSTREAM_STREAM_H
@@ -27,6 +34,7 @@ typedef struct {
     uint8_t *buf;          /* STREAM_MAX_FRAME bytes, owned by the caller */
     char bad[40];          /* hex dump of an unexpected answer */
     int err;               /* last socket error code */
+    uint8_t token[8];      /* session token after a successful handshake */
 } Stream;
 
 /* "192.168.43.1" -> address in network byte order; 0 on a bad string. */
@@ -35,8 +43,12 @@ uint32_t stream_parse_ip(const char *s);
 /* Returns 0 when connected. */
 int stream_connect(Stream *s, uint32_t ip, int port);
 
-/* Waits for the phone's "PSS1". 0 = ok, -5 = some other program answered. */
-int stream_handshake(Stream *s);
+/*
+ * Proves the pairing code. Returns 0 when accepted, -5 when some other
+ * program answered, -6 for a wrong code, -7 when the phone is blocking
+ * attempts for a minute, -2 if the connection broke.
+ */
+int stream_handshake(Stream *s, const char *code);
 
 /* Asks the phone for one more frame. Returns 0 on success. */
 int stream_request(Stream *s);
@@ -57,7 +69,10 @@ int stream_udp_open(void);
 int stream_udp_send(int sock, uint32_t ip, int port, const void *data, int len);
 void stream_udp_close(int sock);
 
-/* Builds the 8-byte input packet. */
-void stream_input_packet(uint8_t pkt[8], uint32_t buttons, int lx, int ly);
+#define STREAM_INPUT_SIZE 16
+
+/* Builds the 16-byte input packet. */
+void stream_input_packet(uint8_t pkt[STREAM_INPUT_SIZE], uint32_t buttons, int lx, int ly,
+                         const uint8_t token[8]);
 
 #endif
