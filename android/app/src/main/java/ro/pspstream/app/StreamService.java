@@ -69,6 +69,8 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
     private boolean pocketBeforeController;
     volatile String padStatus = "aștept butoanele de la PSP";
     private volatile boolean padReady;
+    /** How the gamepad runs: 1 = ShellService (Shizuku user service), 2 = PadDaemon (second way). */
+    private volatile int padVia;
     private long lastPadAttempt;
     private byte[] lastReport;
 
@@ -185,7 +187,9 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (padReady) {
             padReady = false;
-            new Thread(() -> Shell.call(ShellService.TX_DESTROY_PAD)).start();
+            if (padVia == 2) new Thread(PadProcess::stop).start();
+            else new Thread(() -> Shell.call(ShellService.TX_DESTROY_PAD)).start();
+            padVia = 0;
         }
         capture = null;
         server = null;
@@ -288,26 +292,43 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
             long now = SystemClock.uptimeMillis();
             if (now - lastPadAttempt < 2000) return;
             lastPadAttempt = now;
-            main.post(() -> Shell.ensureBound(this));
-            if (!Shell.isBound()) {
-                padStatus = Shell.hasPermission()
-                        ? "pornesc legătura cu Shizuku..."
-                        : "Shizuku nu rulează sau nu are permisiune";
+            if (!Shell.hasPermission()) {
+                padStatus = "Shizuku nu rulează sau nu are permisiune";
                 return;
             }
-            String r = Shell.call(ShellService.TX_CREATE_PAD);
-            padReady = "ok".equals(r);
-            padStatus = padReady ? "gamepad activ" : r;
+            main.post(() -> Shell.ensureBound(this));
+            String r;
+            if (Shell.isBound()) {
+                r = Shell.call(ShellService.TX_CREATE_PAD);
+                if ("ok".equals(r)) padVia = 1;
+            } else if (Shell.waitingMs() > 6000) {
+                // Shizuku did not start ShellService: run the gamepad helper directly
+                padStatus = "pornesc controllerul pe a doua cale...";
+                r = PadProcess.start(this);
+                if ("ok".equals(r)) {
+                    padVia = 2;
+                } else {
+                    r = "Shizuku " + Shell.describe() + ": " + Shell.lastError() + " · a doua cale: " + r;
+                    lastPadAttempt = SystemClock.uptimeMillis() + 13000;   // try again in ~15 s
+                }
+            } else {
+                padStatus = "pornesc legătura cu Shizuku...";
+                return;
+            }
+            padReady = padVia != 0;
+            padStatus = padReady ? (padVia == 2 ? "gamepad activ (a doua cale)" : "gamepad activ") : r;
             lastReport = null;
             if (!padReady) return;
         }
         byte[] report = mapper.map(buttons, lx, ly, SystemClock.uptimeMillis());
         if (lastReport != null && Arrays.equals(report, lastReport)) return;
-        if (Shell.send(ShellService.TX_PAD_INPUT, report)) {
+        boolean sent = padVia == 2 ? PadProcess.send(report) : Shell.send(ShellService.TX_PAD_INPUT, report);
+        if (sent) {
             lastReport = report;
         } else {
             padReady = false;
-            padStatus = "legătura cu Shizuku s-a pierdut";
+            padVia = 0;
+            padStatus = "legătura cu ajutorul pentru controller s-a pierdut";
         }
     }
 

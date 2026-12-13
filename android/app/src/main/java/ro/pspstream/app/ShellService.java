@@ -3,16 +3,13 @@ package ro.pspstream.app;
 import android.os.Binder;
 import android.os.Parcel;
 import android.os.RemoteException;
-import android.system.Os;
-import android.system.OsConstants;
 
 import java.io.ByteArrayOutputStream;
-import java.io.FileDescriptor;
 import java.io.InputStream;
 
 /**
  * Runs in a separate process started by Shizuku, with the same rights as
- * "adb shell". From there it can create a virtual gamepad (/dev/uhid) and
+ * "adb shell". From there it can create a virtual gamepad (PadDevice) and
  * change the screen size with "wm size".
  */
 public class ShellService extends Binder {
@@ -27,7 +24,7 @@ public class ShellService extends Binder {
     /** Shizuku asks user services to quit with AIDL method id 16777114. */
     private static final int TX_SHIZUKU_DESTROY_ID = 16777114;
 
-    private FileDescriptor uhid;
+    private final PadDevice pad = new PadDevice();
 
     public ShellService() {
     }
@@ -35,19 +32,19 @@ public class ShellService extends Binder {
     @Override
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
         if (code == TX_SHIZUKU_DESTROY_ID || code == TX_SHIZUKU_DESTROY_ID + 1) {
-            destroyPad();
+            pad.destroy();
             System.exit(0);
             return true;
         }
         switch (code) {
             case TX_CREATE_PAD:
-                answer(reply, createPad());
+                answer(reply, pad.create());
                 return true;
             case TX_PAD_INPUT:
-                padInput(data.createByteArray());
+                pad.input(data.createByteArray());
                 return true;
             case TX_DESTROY_PAD:
-                destroyPad();
+                pad.destroy();
                 answer(reply, "ok");
                 return true;
             case TX_SCREEN_16_9:
@@ -66,70 +63,6 @@ public class ShellService extends Binder {
 
     private static void answer(Parcel reply, String s) {
         if (reply != null) reply.writeString(s);
-    }
-
-    // ---------------------------------------------------------------- gamepad
-
-    private synchronized String createPad() {
-        if (uhid != null) return "ok";
-        FileDescriptor fd = null;
-        try {
-            fd = Os.open("/dev/uhid", OsConstants.O_RDWR | OsConstants.O_CLOEXEC, 0);
-            byte[] create = Uhid.create2("PSP Stream Gamepad", Uhid.GAMEPAD_DESCRIPTOR);
-            Os.write(fd, create, 0, create.length);
-            uhid = fd;
-            startReader(fd);
-            byte[] neutral = Uhid.input2(PadMapper.neutral());
-            Os.write(fd, neutral, 0, neutral.length);
-            return "ok";
-        } catch (Exception e) {
-            if (fd != null && uhid == null) {
-                try {
-                    Os.close(fd);
-                } catch (Exception ignored) {
-                }
-            }
-            return "eroare la gamepad: " + e.getMessage();
-        }
-    }
-
-    private synchronized void padInput(byte[] report) {
-        if (uhid == null || report == null) return;
-        try {
-            byte[] ev = Uhid.input2(report);
-            Os.write(uhid, ev, 0, ev.length);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private synchronized void destroyPad() {
-        if (uhid == null) return;
-        try {
-            byte[] ev = Uhid.destroy();
-            Os.write(uhid, ev, 0, ev.length);
-        } catch (Exception ignored) {
-        }
-        try {
-            Os.close(uhid);
-        } catch (Exception ignored) {
-        }
-        uhid = null;
-    }
-
-    /** The kernel sends us small events (start, open, close); read and drop them. */
-    private static void startReader(final FileDescriptor fd) {
-        Thread t = new Thread(() -> {
-            byte[] buf = new byte[4380];
-            while (true) {
-                try {
-                    if (Os.read(fd, buf, 0, buf.length) <= 0) break;
-                } catch (Exception e) {
-                    break;
-                }
-            }
-        }, "uhid-reader");
-        t.setDaemon(true);
-        t.start();
     }
 
     // ---------------------------------------------------------------- screen

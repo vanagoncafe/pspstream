@@ -14,16 +14,21 @@ import rikka.shizuku.Shizuku;
 final class Shell {
 
     /** Raise when ShellService changes, so Shizuku restarts it. */
-    private static final int SERVICE_VERSION = 8;
+    private static final int SERVICE_VERSION = 11;
 
     private static volatile IBinder binder;
     private static volatile long bindStarted;
+    /** When we began waiting for ShellService (0 = connected or not asked yet). */
+    private static volatile long waitingSince;
+    private static volatile String lastError;
 
     private static final ServiceConnection CONNECTION = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
             binder = (service != null && service.pingBinder()) ? service : null;
             bindStarted = 0;
+            if (binder != null) waitingSince = 0;
+            else lastError = "Shizuku a dat un ajutor care nu răspunde";
         }
 
         @Override
@@ -64,12 +69,34 @@ final class Shell {
     static void ensureBound(Context c) {
         if (isBound() || !hasPermission()) return;
         long now = SystemClock.uptimeMillis();
-        if (bindStarted != 0 && now - bindStarted < 5000) return;
+        if (bindStarted != 0 && now - bindStarted < 15000) return;   // slow tablets need time
         bindStarted = now;
+        if (waitingSince == 0) waitingSince = now;
         try {
             Shizuku.bindUserService(args(c.getApplicationContext()), CONNECTION);
         } catch (Throwable t) {
             bindStarted = 0;
+            lastError = t.toString();
+        }
+    }
+
+    /** How long we have been waiting for ShellService, in ms (0 if not waiting). */
+    static long waitingMs() {
+        long w = waitingSince;
+        return w == 0 || isBound() ? 0 : SystemClock.uptimeMillis() - w;
+    }
+
+    static String lastError() {
+        String e = lastError;
+        return e == null ? "fără răspuns" : e;
+    }
+
+    /** "v13, uid 2000" - which Shizuku and with which rights, for troubleshooting. */
+    static String describe() {
+        try {
+            return "v" + Shizuku.getVersion() + ", uid " + Shizuku.getUid();
+        } catch (Throwable t) {
+            return "?";
         }
     }
 
