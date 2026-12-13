@@ -452,7 +452,7 @@ static int hw_decode(const uint8_t *data, int len, int w, int h)
     int r;
     if (hw_prepare(w, h) < 0) return -1;
     sceKernelDcacheWritebackInvalidateAll();
-    r = sceJpegDecodeMJpeg((u8 *)data, (SceSize)len, g_hw_buf, 0);
+    r = sceJpegDecodeMJpeg((u8 *)data, (SceSize)len, (u8 *)g_hw_buf, 0);
     sceKernelDcacheWritebackInvalidateAll();
     return r < 0 ? -1 : 0;
 }
