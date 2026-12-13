@@ -51,7 +51,14 @@ static volatile uint32_t g_phone_ip = 0;     /* network byte order */
 static volatile int g_net_ok = 0;
 static volatile int g_tcp_sock = -1;
 static volatile uint32_t g_last_frame_us = 0;
-static volatile int g_watchdog_hit = 0;   /* the 5-second watchdog closed the connection */
+static volatile int g_watchdog_hit = 0;   /* the watchdog closed the connection */
+/* How long the phone may stay silent. Pictures need it fast; in controller
+ * mode the buttons travel apart (UDP), so a slow keep-alive is no problem:
+ * a lost packet on the PSP's old Wi-Fi can take several seconds to resend. */
+#define WATCHDOG_PICTURES_US 5000000u
+#define WATCHDOG_CONTROLLER_US 45000000u
+static volatile uint32_t g_watchdog_us = WATCHDOG_PICTURES_US;
+static volatile uint32_t g_watchdog_hit_s = 5;
 static uint8_t *g_vram;                      /* cached VRAM address */
 static char g_cfg_path[256] = "pspstream.cfg";
 
@@ -439,8 +446,9 @@ static int input_thread(SceSize args, void *argp)
         {
             int t = g_tcp_sock;
             uint32_t lf = g_last_frame_us;
-            if (t >= 0 && lf && now_us() - lf > 5000000u) {
+            if (t >= 0 && lf && now_us() - lf > g_watchdog_us) {
                 g_last_frame_us = 0;
+                g_watchdog_hit_s = g_watchdog_us / 1000000u;
                 g_watchdog_hit = 1;
                 stream_shutdown(t);
             }
@@ -555,6 +563,7 @@ static int controller_mode(Stream *s, int only)
     /* Same CPU speed and power ticks as when showing pictures: changing the
      * clock or letting the PSP doze while Wi-Fi is busy can break the link. */
     if (stream_command(s, 'C') < 0) return -10;
+    g_watchdog_us = WATCHDOG_CONTROLLER_US;
     scr_controller(frame_begin(), only);
     frame_end();
 
@@ -567,7 +576,7 @@ static int controller_mode(Stream *s, int only)
         if ((int)(t - next_k) >= 0) {
             if (stream_command(s, 'K') < 0) return -10;
             pending++;
-            next_k = t + 250000u;
+            next_k = t + 1000000u;                      /* keep-alive once a second */
         }
         while (pending > 0) {                           /* answers; pictures are dropped */
             len = stream_receive(s);
@@ -582,6 +591,8 @@ static int controller_mode(Stream *s, int only)
         sceKernelDelayThread(50000);
     }
 
+    g_watchdog_us = WATCHDOG_PICTURES_US;
+    g_last_frame_us = now_us();
     if (only) return 0;                                 /* HOME: the app is closing */
     if (stream_command(s, 'V') < 0 || stream_request(s) < 0) return -10;
     return 0;
@@ -726,7 +737,7 @@ static int play(Stream *s)
 static const char *stop_reason(int r)
 {
     switch (r) {
-    case -2: return g_watchdog_hit ? "telefonul n-a răspuns 5 secunde" : "legătura s-a rupt";
+    case -2: return g_watchdog_hit ? "telefonul n-a mai răspuns" : "legătura s-a rupt";
     case -3: return "date greșite de la telefon";
     case -4: return "imagine prea mare";
     case -5: return "a răspuns alt program, nu PSP Stream";
@@ -762,6 +773,9 @@ static void run_stream(const char *ip, const char *gw)
         if (last_reason == -2 && !g_watchdog_hit)      /* a socket error: show its code */
             snprintf(reason, sizeof(reason), "%s · după %u s · cod %d", stop_reason(last_reason),
                      (unsigned)last_secs, last_err);
+        else if (last_reason == -2)
+            snprintf(reason, sizeof(reason), "%s %u s · după %u s", stop_reason(last_reason),
+                     (unsigned)g_watchdog_hit_s, (unsigned)last_secs);
         else if (last_reason)
             snprintf(reason, sizeof(reason), "%s · după %u s", stop_reason(last_reason), (unsigned)last_secs);
         wi.last_reason = last_reason ? reason : NULL;
@@ -792,6 +806,7 @@ static void run_stream(const char *ip, const char *gw)
 
         g_last_frame_us = now_us();
         g_watchdog_hit = 0;
+        g_watchdog_us = WATCHDOG_PICTURES_US;
         g_tcp_sock = s.sock;
         s.err = 0;
         uint32_t session_t0 = now_us();
@@ -801,6 +816,7 @@ static void run_stream(const char *ip, const char *gw)
             g_token_ok = 1;
             r = stream_request(&s) == 0 ? play(&s) : -10;
             g_token_ok = 0;
+            g_watchdog_us = WATCHDOG_PICTURES_US;
         }
         g_tcp_sock = -1;
         last_secs = (now_us() - session_t0) / 1000000u;

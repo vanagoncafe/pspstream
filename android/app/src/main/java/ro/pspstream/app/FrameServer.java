@@ -240,6 +240,9 @@ final class FrameServer {
                 int b = in.read();
                 if (b < 0) break;
                 if (b == 'C' || b == 'V') {           // controller mode on / off
+                    // as a controller the PSP only sends a keep-alive now and then, and on its
+                    // old Wi-Fi one can take a while to arrive: be patient (buttons use UDP)
+                    s.setSoTimeout(b == 'C' ? 120000 : 20000);
                     listener.onControllerMode(b == 'C');
                     continue;
                 }
@@ -283,7 +286,7 @@ final class FrameServer {
             }
             if (client != s) endReason = "PSP-ul s-a conectat din nou";
         } catch (java.net.SocketTimeoutException e) {
-            endReason = "PSP-ul n-a trimis nimic 20 s";
+            endReason = "PSP-ul n-a mai trimis nimic";
         } catch (IOException e) {
             // PSP left, the connection broke, or it was too slow to answer
             endReason = client != s ? "PSP-ul s-a conectat din nou" : "eroare de rețea: " + e.getMessage();
