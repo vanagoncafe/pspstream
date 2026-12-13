@@ -213,6 +213,28 @@ void scr_wait(uint32_t *fb, const WaitInfo *w)
     footer("SELECT", "Schimbă codul", "L+R+SELECT", "Viteză", "HOME", "Ieșire");
 }
 
+void scr_controller(uint32_t *fb, int only)
+{
+    const uint32_t dim = UI_RGB(110, 110, 115), dimmer = UI_RGB(72, 72, 76);
+    int cx = UI_W / 2, y = 70;
+    ui_set_target(fb);
+    ui_clear(UI_RGB(0, 0, 0));
+    /* a simple gamepad outline */
+    ui_round_rect(cx - 40, y, 80, 34, 17, dimmer);
+    ui_round_rect(cx - 37, y + 3, 74, 28, 14, UI_RGB(0, 0, 0));
+    ui_capsule(cx - 24.0f, y + 17.0f, cx - 14.0f, y + 17.0f, 2.0f, dimmer, 255);
+    ui_capsule(cx - 19.0f, y + 12.0f, cx - 19.0f, y + 22.0f, 2.0f, dimmer, 255);
+    ui_circle(cx + 15, y + 13, 3, dimmer);
+    ui_circle(cx + 23, y + 20, 3, dimmer);
+    ui_text_aligned(FONT_HEAD, 0, y + 50, UI_W, ALIGN_CENTER, dim, "Mod controller");
+    ui_text_aligned(FONT_BODY, 0, y + 74, UI_W, ALIGN_CENTER, dimmer, "Jocul rămâne pe ecranul telefonului sau al tabletei.");
+    ui_text_aligned(FONT_SMALL, 0, y + 112, UI_W, ALIGN_CENTER, dimmer,
+                    only ? "Imaginea e oprită din aplicația PSP Stream („Doar controller”)."
+                         : "Ține SELECT + START o secundă ca să revii la imagine.");
+    ui_text_aligned(FONT_SMALL, 0, y + 130, UI_W, ALIGN_CENTER, dimmer,
+                    "Poți stinge lumina ținând apăsat butonul de ecran al PSP-ului.");
+}
+
 void scr_stats(uint32_t *fb, const char *text)
 {
     int w = ui_text_width(FONT_SMALL, text) + 20;

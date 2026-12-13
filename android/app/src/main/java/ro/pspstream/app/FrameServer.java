@@ -28,12 +28,18 @@ import javax.crypto.spec.SecretKeySpec;
  * - connections that arrive through the phone's own Wi-Fi or mobile data
  *   (anything but the hotspot) are refused;
  * - button packets are accepted only with the session token of the paired PSP.
+ *
+ * Controller-only mode (no screen recording at all): every picture request
+ * is answered with "PSC1" + length 0, and the PSP becomes just a gamepad.
  */
 final class FrameServer {
 
     interface Listener {
         /** Called with the PSP's address when it is paired, null when it leaves. */
         void onClientChanged(String address);
+
+        /** The PSP switched to controller mode (no pictures) or back to pictures. */
+        default void onControllerMode(boolean on) {}
     }
 
     /** Decides whether a connection that reached this local address is allowed. */
@@ -49,6 +55,7 @@ final class FrameServer {
     private final int port;
     private final FrameSource source;
     private final Listener listener;
+    private volatile boolean controllerOnly;
     private final AddressFilter filter;
     private final SecureRandom random = new SecureRandom();
     private final ArrayDeque<Long> failures = new ArrayDeque<>();
@@ -81,6 +88,11 @@ final class FrameServer {
     }
 
     /** A new code disconnects the current PSP. */
+    /** No pictures: the PSP is told to act only as a gamepad. */
+    void setControllerOnly(boolean on) {
+        controllerOnly = on;
+    }
+
     void setCode(String pairingCode) {
         code = pairingCode.getBytes(StandardCharsets.US_ASCII);
         closeQuietly(client);
@@ -221,7 +233,22 @@ final class FrameServer {
             while (running && client == s) {
                 int b = in.read();
                 if (b < 0) break;
+                if (b == 'C' || b == 'V') {           // controller mode on / off
+                    listener.onControllerMode(b == 'C');
+                    continue;
+                }
+                if (b == 'K') {                        // keep-alive: answer "nothing new"
+                    header[4] = header[5] = header[6] = header[7] = 0;
+                    out.write(header);
+                    out.flush();
+                    continue;
+                }
                 if (b != 'F') continue;
+                if (controllerOnly || source == null) {    // "be a gamepad"
+                    out.write(new byte[] {'P', 'S', 'C', '1', 0, 0, 0, 0});
+                    out.flush();
+                    continue;
+                }
 
                 FrameSource.Frame f = source.waitFrame(lastSeq, WAIT_MS);
                 int len = 0;

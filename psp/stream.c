@@ -231,17 +231,24 @@ int stream_request(Stream *s)
     return send_all(s, "F", 1);
 }
 
+int stream_command(Stream *s, char c)
+{
+    if (s->sock < 0) return -1;
+    return send_all(s, &c, 1);
+}
+
 int stream_receive(Stream *s)
 {
     uint8_t h[8];
     uint32_t len;
     if (s->sock < 0) return -1;
     if (recv_all(s, h, 8) < 0) return -2;
+    len = (uint32_t)h[4] | ((uint32_t)h[5] << 8) | ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
+    if (memcmp(h, "PSC1", 4) == 0 && len == 0) return STREAM_CONTROLLER_ONLY;
     if (memcmp(h, "PSF1", 4) != 0) {
         keep_bad(s, h, 8);
         return -3;
     }
-    len = (uint32_t)h[4] | ((uint32_t)h[5] << 8) | ((uint32_t)h[6] << 16) | ((uint32_t)h[7] << 24);
     if (len > STREAM_MAX_FRAME) return -4;
     if (len && recv_all(s, s->buf, (int)len) < 0) return -2;
     return (int)len;

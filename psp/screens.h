@@ -22,6 +22,8 @@ void scr_wifi_failed(uint32_t *fb, const char *name, int code);
 void scr_no_configs(uint32_t *fb);
 void scr_net_failed(uint32_t *fb, int failed_step, const char *const steps[], const int codes[]);
 void scr_wait(uint32_t *fb, const WaitInfo *w);
+/* Black, dim screen shown while the PSP is only a controller. */
+void scr_controller(uint32_t *fb, int only);
 /* Small dark pill drawn over a video frame. */
 void scr_stats(uint32_t *fb, const char *text);
 

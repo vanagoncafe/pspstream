@@ -140,9 +140,16 @@ public class ShellService extends Binder {
         if (phys == null) return "nu am putut citi marimea ecranului: " + info;
         int shortSide = Math.min(phys[0], phys[1]);
         int longSide = Math.max(phys[0], phys[1]);
-        int target = (shortSide * 16 / 9) & ~1;
-        if (target >= longSide) return "ecranul este deja 16:9 sau mai lat";
-        String size = phys[0] < phys[1] ? shortSide + "x" + target : target + "x" + shortSide;
+        // phones are longer than 16:9 (cut the long side); tablets are wider
+        // (16:10, 4:3: cut the short side)
+        int newShort = shortSide;
+        int newLong = (shortSide * 16 / 9) & ~1;
+        if (newLong > longSide) {
+            newLong = longSide;
+            newShort = (longSide * 9 / 16) & ~1;
+        }
+        if (newLong == longSide && newShort == shortSide) return "ecranul este deja 16:9";
+        String size = phys[0] < phys[1] ? newShort + "x" + newLong : newLong + "x" + newShort;
         String out = run("wm", "size", size);
         return out.isEmpty() ? "ok " + size : out;
     }

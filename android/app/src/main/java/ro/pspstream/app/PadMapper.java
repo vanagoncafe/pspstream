@@ -11,6 +11,9 @@ package ro.pspstream.app;
  */
 final class PadMapper {
 
+    /** Set by the PSP while SELECT is part of one of its own combos (not for the game). */
+    static final int PSP_COMBO = 0x80000000;
+
     // PSP button bits (pspctrl.h)
     static final int SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80,
             LTRIGGER = 0x100, RTRIGGER = 0x200, TRIANGLE = 0x1000, CIRCLE = 0x2000,
@@ -50,6 +53,7 @@ final class PadMapper {
                 selectDown = true;
                 selectUsed = false;
             }
+            if ((psp & PSP_COMBO) != 0) selectUsed = true;
             if (l) { hid |= HID_L2; selectUsed = true; }
             if (r) { hid |= HID_R2; selectUsed = true; }
         } else {

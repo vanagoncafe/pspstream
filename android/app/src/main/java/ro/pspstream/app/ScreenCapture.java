@@ -14,8 +14,12 @@ import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 
 /**
- * Mirrors the screen into a 480x272 picture and hands out JPEGs of it.
+ * Mirrors the screen into a small picture and hands out JPEGs of it.
  * A picture is only compressed when the PSP asks for one.
+ *
+ * Automatic quality: the PSP's old Wi-Fi is slow, so every JPEG should stay
+ * near TARGET_BYTES. During fast motion the quality drops for a moment; when
+ * the picture is calm it climbs back up to the user's setting (the maximum).
  */
 final class ScreenCapture implements FrameSource {
 
@@ -35,11 +39,19 @@ final class ScreenCapture implements FrameSource {
     private long encodedSeq = -1;
     private byte[] encoded;
     private boolean stopped;
-    private volatile int quality = 45;
+    private static final int TARGET_BYTES = 12_000;
+    private static final int MIN_QUALITY = 15;
+
+    private volatile int quality = 45;          // user setting = maximum
+    private volatile int currentQuality = 45;   // what is used right now
 
     ScreenCapture(int width, int height) {
         this.width = width;
         this.height = height;
+    }
+
+    int currentQuality() {
+        return currentQuality;
     }
 
     int width() {
@@ -63,7 +75,8 @@ final class ScreenCapture implements FrameSource {
     }
 
     void setQuality(int q) {
-        quality = Math.max(20, Math.min(95, q));
+        quality = Math.max(MIN_QUALITY, Math.min(95, q));
+        currentQuality = quality;
     }
 
     void start(MediaProjection projection, int dpi) {
@@ -130,8 +143,21 @@ final class ScreenCapture implements FrameSource {
             }
             if (stopped) return null;
             if (encodedSeq != seq) {
+                int q = Math.min(currentQuality, quality);
                 jpeg.reset();
-                frame.compress(Bitmap.CompressFormat.JPEG, quality, jpeg);
+                frame.compress(Bitmap.CompressFormat.JPEG, q, jpeg);
+                int size = jpeg.size();
+                if (size > TARGET_BYTES * 8 / 5 && q > MIN_QUALITY) {
+                    // far too big (sudden motion): encode again right away, smaller
+                    q = Math.max(MIN_QUALITY, q - 15);
+                    jpeg.reset();
+                    frame.compress(Bitmap.CompressFormat.JPEG, q, jpeg);
+                    size = jpeg.size();
+                }
+                if (size > TARGET_BYTES * 13 / 10) q -= 6;
+                else if (size > TARGET_BYTES) q -= 2;
+                else if (size < TARGET_BYTES * 13 / 20) q += 2;
+                currentQuality = Math.max(MIN_QUALITY, Math.min(quality, q));
                 encoded = jpeg.toByteArray();
                 encodedSeq = seq;
             }

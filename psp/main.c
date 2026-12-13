@@ -374,21 +374,53 @@ static int connect_wifi(int id, char *ip, char *gw)
 
 static volatile int g_udp_sent = 0;
 static volatile int g_udp_err = 0;
+static volatile int g_toggle_req = 0;    /* SELECT + START held: switch controller mode */
+
+#define PSP_COMBO 0x80000000u            /* tells the phone: SELECT is part of our combo */
 static uint8_t g_token[8];
 static volatile int g_token_ok = 0;      /* set while a paired session runs */
 
 static int input_thread(SceSize args, void *argp)
 {
-    int sock = -1;
+    int sock = -1, fired = 0;
+    uint32_t hold_t = 0;
     uint8_t pkt[STREAM_INPUT_SIZE];
     SceCtrlData pad;
 
     while (g_running) {
+        uint32_t buttons;
         sceCtrlPeekBufferPositive(&pad, 1);
+        buttons = pad.Buttons & SENT_BUTTONS;
+
+        /*
+         * SELECT + START belongs to this app: START is not sent while SELECT
+         * is held, and the phone is told not to turn SELECT into "Back".
+         * Held for about a second, it switches controller mode.
+         */
+        if ((buttons & (PSP_CTRL_SELECT | PSP_CTRL_START)) == (PSP_CTRL_SELECT | PSP_CTRL_START)) {
+            uint32_t t = now_us();
+            if (!hold_t) hold_t = t;
+            else if (!fired && t - hold_t > 900000u) {
+                g_toggle_req = 1;
+                fired = 1;
+            }
+            buttons |= PSP_COMBO;
+        } else {
+            hold_t = 0;
+            fired = 0;
+        }
+        if (buttons & PSP_CTRL_SELECT) buttons &= ~(uint32_t)PSP_CTRL_START;
+        /* L + R + SELECT shows the speed on the PSP: keep it out of the game too */
+        if ((buttons & (PSP_CTRL_SELECT | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) ==
+            (PSP_CTRL_SELECT | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER)) {
+            buttons &= ~(uint32_t)(PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER);
+            buttons |= PSP_COMBO;
+        }
+
         if (g_net_ok && g_phone_ip && g_token_ok) {
             if (sock < 0) sock = stream_udp_open();
             if (sock >= 0) {
-                stream_input_packet(pkt, pad.Buttons & SENT_BUTTONS, pad.Lx, pad.Ly, g_token);
+                stream_input_packet(pkt, buttons, pad.Lx, pad.Ly, g_token);
                 if (stream_udp_send(sock, g_phone_ip, STREAM_UDP_PORT, pkt, STREAM_INPUT_SIZE) < 0) {
                     g_udp_err++;
                     stream_udp_close(sock);
@@ -504,6 +536,56 @@ static void hw_check(const uint8_t *data, int len, int w, int h)
 /* ------------------------------------------------------------ streaming */
 
 /*
+ * Controller mode: no pictures, the PSP only sends its buttons and the
+ * game is played on the phone's screen. One 'F' request is outstanding when
+ * this starts; on return exactly one 'F' is outstanding again.
+ * Returns 0 when pictures should resume, < 0 if the connection broke.
+ */
+/*
+ * The PSP is only a gamepad. only = 1 when the phone/tablet sends no
+ * pictures at all ("Doar controller"): then SELECT + START does nothing.
+ */
+static int controller_mode(Stream *s, int only)
+{
+    int pending = only ? 0 : 1, len;
+    uint32_t next_k = 0, tick_t = 0;
+
+    if (stream_command(s, 'C') < 0) return -10;
+    scePowerSetClockFrequency(222, 222, 111);          /* saves battery */
+    scr_controller(frame_begin(), only);
+    frame_end();
+
+    while (g_running) {
+        uint32_t t = now_us();
+        if (g_toggle_req) {
+            g_toggle_req = 0;
+            if (!only) break;
+        }
+        if ((int)(t - next_k) >= 0) {
+            if (stream_command(s, 'K') < 0) return -10;
+            pending++;
+            next_k = t + 250000u;
+        }
+        while (pending > 0) {                           /* answers; pictures are dropped */
+            len = stream_receive(s);
+            if (len < 0 && len != STREAM_CONTROLLER_ONLY) return len;
+            g_last_frame_us = now_us();
+            pending--;
+        }
+        if (t - tick_t > 1000000u) {
+            scePowerTick(1);                            /* stay awake, but let the screen sleep */
+            tick_t = t;
+        }
+        sceKernelDelayThread(50000);
+    }
+
+    scePowerSetClockFrequency(333, 333, 166);
+    if (only) return 0;                                 /* HOME: the app is closing */
+    if (stream_command(s, 'V') < 0 || stream_request(s) < 0) return -10;
+    return 0;
+}
+
+/*
  * Shows pictures until the connection breaks; returns why it stopped.
  * Only one picture is requested at a time, and the next request goes out
  * before decoding the current one, so the phone always sends its newest
@@ -519,10 +601,16 @@ static int play(Stream *s)
     SceCtrlData pad;
 
     clear_fbs();
+    g_toggle_req = 0;
     while (g_running) {
         uint32_t t0 = now_us(), t1, t2;
         int len = stream_receive(s), w, h, r;
         t1 = now_us();
+        if (len == STREAM_CONTROLLER_ONLY) {            /* "Doar controller" on the phone/tablet */
+            r = controller_mode(s, 1);
+            if (r < 0) return r;
+            continue;
+        }
         if (len < 0) return len;
         g_last_frame_us = t1;
         if (stream_request(s) < 0) return -10;
@@ -547,6 +635,14 @@ static int play(Stream *s)
             dec_sum = 0;
             net_sum = 0;
             stat_t0 = t1;
+        }
+        if (g_toggle_req) {
+            g_toggle_req = 0;
+            r = controller_mode(s, 0);
+            if (r < 0) return r;
+            clear_fbs();
+            last_w = last_h = -1;
+            continue;
         }
         if (len == 0) continue;            /* picture did not change */
 

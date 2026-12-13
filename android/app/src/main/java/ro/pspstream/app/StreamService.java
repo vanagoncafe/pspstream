@@ -37,10 +37,12 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
     static final String ACTION_TOGGLE_TOUCH = "ro.pspstream.app.TOGGLE_TOUCH";
     static final String EXTRA_CODE = "code";
     static final String EXTRA_DATA = "data";
+    static final String EXTRA_CONTROLLER_ONLY = "controller_only";
 
     static final String PREFS = "settings";
     static final String PREF_QUALITY = "quality";
     static final String PREF_REDUCED = "reduced_size";
+    static final String PREF_CONTROLLER_ONLY = "controller_only";
     static final int DEFAULT_QUALITY = 45;
 
     private static final String CHANNEL = "stream";
@@ -61,6 +63,10 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
     private PowerManager.WakeLock wakeLock;
 
     volatile String pspAddress;
+    /** Started without screen recording: the PSP is only a gamepad. */
+    volatile boolean controllerOnly;
+    volatile boolean controllerMode;
+    private boolean pocketBeforeController;
     volatile String padStatus = "aștept butoanele de la PSP";
     private volatile boolean padReady;
     private long lastPadAttempt;
@@ -80,7 +86,7 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
             stopSelf();
         } else if (ACTION_TOGGLE_TOUCH.equals(action)) {
             toggleTouch();
-        } else if (ACTION_START.equals(action) && capture == null) {
+        } else if (ACTION_START.equals(action) && server == null) {
             start(intent);
         }
         return START_NOT_STICKY;
@@ -88,10 +94,42 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
 
     private void start(Intent intent) {
         lastError = null;
+        controllerOnly = intent.getBooleanExtra(EXTRA_CONTROLLER_ONLY, false);
         createChannel();
-        startForeground(NOTIFICATION_ID, buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        startForeground(NOTIFICATION_ID, buildNotification(), controllerOnly
+                ? ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+        if (!controllerOnly && !startCapture(intent)) return;
 
+        server = new FrameServer(Proto.TCP_PORT, capture, this, Pairing.code(this), this::fromHotspot);
+        server.setControllerOnly(controllerOnly);
+        input = new InputReceiver(Proto.UDP_PORT, this, server::authorized);
+        try {
+            server.start();
+            input.start();
+        } catch (IOException e) {
+            fail("Nu pot deschide portul de rețea: " + e.getMessage());
+            return;
+        }
+
+        PowerManager pm = getSystemService(PowerManager.class);
+        @SuppressWarnings("deprecation")
+        PowerManager.WakeLock wl = controllerOnly
+                // the game keeps its own screen on; we only keep the network running
+                ? pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PSPStream:pad")
+                : pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "PSPStream:screen");
+        wakeLock = wl;
+        wakeLock.acquire(8 * 60 * 60 * 1000L);
+
+        touch = controllerOnly ? null : new TouchBlocker(this);
+
+        Shell.ensureBound(this);
+        current = this;
+        updateNotification();
+    }
+
+    /** Screen recording, for the normal mode. False if it could not start. */
+    private boolean startCapture(Intent intent) {
         int code = intent.getIntExtra(EXTRA_CODE, 0);
         Intent data = intent.getParcelableExtra(EXTRA_DATA);
         MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
@@ -102,7 +140,7 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         }
         if (projection == null) {
             fail("Android nu a permis înregistrarea ecranului.");
-            return;
+            return false;
         }
         projection.registerCallback(new MediaProjection.Callback() {
             @Override
@@ -120,30 +158,10 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
             capture.start(projection, getResources().getDisplayMetrics().densityDpi);
         } catch (RuntimeException e) {
             fail("Nu pot porni captura ecranului: " + e.getMessage());
-            return;
+            return false;
         }
 
-        server = new FrameServer(Proto.TCP_PORT, capture, this, Pairing.code(this), this::fromHotspot);
-        input = new InputReceiver(Proto.UDP_PORT, this, server::authorized);
-        try {
-            server.start();
-            input.start();
-        } catch (IOException e) {
-            fail("Nu pot deschide portul de rețea: " + e.getMessage());
-            return;
-        }
-
-        PowerManager pm = getSystemService(PowerManager.class);
-        @SuppressWarnings("deprecation")
-        PowerManager.WakeLock wl = pm.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "PSPStream:screen");
-        wakeLock = wl;
-        wakeLock.acquire(8 * 60 * 60 * 1000L);
-
-        touch = new TouchBlocker(this);
-
-        Shell.ensureBound(this);
-        current = this;
-        updateNotification();
+        return true;
     }
 
     private void fail(String message) {
@@ -170,6 +188,7 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
             new Thread(() -> Shell.call(ShellService.TX_DESTROY_PAD)).start();
         }
         capture = null;
+        server = null;
         super.onDestroy();
     }
 
@@ -206,9 +225,35 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         pspAddress = address;
         main.post(() -> {
             // pocket mode is switched on from the notification; it ends when the PSP leaves
-            if (address == null) hidePocket();
+            if (address == null) {
+                controllerMode = false;
+                pocketBeforeController = false;
+                hidePocket();
+            }
             updateNotification();
         });
+    }
+
+    @Override
+    public void onControllerMode(boolean on) {
+        main.post(() -> {
+            if (on == controllerMode) return;
+            controllerMode = on;
+            if (on) {
+                // the user wants to look at the phone now
+                pocketBeforeController = touch != null && touch.isShown();
+                hidePocket();
+            } else if (pocketBeforeController && pspAddress != null) {
+                pocketBeforeController = false;
+                showPocket();
+            }
+            updateNotification();
+        });
+    }
+
+    int currentQuality() {
+        ScreenCapture c = capture;
+        return c == null ? 0 : c.currentQuality();
     }
 
     // ------------------------------------------------------------ pocket mode
@@ -344,20 +389,34 @@ public class StreamService extends Service implements FrameServer.Listener, Inpu
         Intent open = new Intent(this, MainActivity.class);
         PendingIntent openPi = PendingIntent.getActivity(this, 0, open,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        String text = pspAddress != null ? "PSP conectat (" + pspAddress + ")" : "Aștept PSP-ul...";
+        String text = pspAddress == null ? "Aștept PSP-ul..."
+                : controllerMode || controllerOnly ? "PSP-ul e controller (te joci " + onDevice(this) + ")"
+                : "PSP conectat (" + pspAddress + ")";
         boolean blocked = touchBlocked();
         Icon icon = Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel);
-        return new Notification.Builder(this, CHANNEL)
+        Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_media_play)
-                .setContentTitle("PSP Stream transmite ecranul")
+                .setContentTitle(controllerOnly ? "PSP Stream: doar controller" : "PSP Stream transmite ecranul")
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(openPi)
-                .addAction(new Notification.Action.Builder(icon, "Oprește", serviceIntent(ACTION_STOP, 1)).build())
-                .addAction(new Notification.Action.Builder(icon,
-                        blocked ? "Ecran normal" : "Mod buzunar",
-                        serviceIntent(ACTION_TOGGLE_TOUCH, 2)).build())
-                .build();
+                .addAction(new Notification.Action.Builder(icon, "Oprește", serviceIntent(ACTION_STOP, 1)).build());
+        if (!controllerOnly) {
+            b.addAction(new Notification.Action.Builder(icon,
+                    blocked ? "Ecran normal" : "Mod buzunar",
+                    serviceIntent(ACTION_TOGGLE_TOUCH, 2)).build());
+        }
+        return b.build();
+    }
+
+    /** True on tablets (smallest side at least 600 dp). */
+    static boolean isTablet(Context c) {
+        return c.getResources().getConfiguration().smallestScreenWidthDp >= 600;
+    }
+
+    /** "pe tabletă" / "pe telefon". */
+    static String onDevice(Context c) {
+        return isTablet(c) ? "pe tabletă" : "pe telefon";
     }
 
     private void updateNotification() {

@@ -14,7 +14,7 @@ import rikka.shizuku.Shizuku;
 final class Shell {
 
     /** Raise when ShellService changes, so Shizuku restarts it. */
-    private static final int SERVICE_VERSION = 1;
+    private static final int SERVICE_VERSION = 8;
 
     private static volatile IBinder binder;
     private static volatile long bindStarted;

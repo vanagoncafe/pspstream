@@ -67,9 +67,12 @@ Dacă îți trimit o versiune nouă, încarci fișierele schimbate tot prin **Ad
 6. Întoarce-te în Stardew. Imaginea apare pe PSP și te joci cu butoanele lui.
 7. **Mod buzunar:** când vrei să pui telefonul în buzunar, trage în jos notificările și apasă **„Mod buzunar”** la PSP Stream. Ecranul devine negru și ignoră atingerile; **„Ecran normal”** îl readuce (revine și singur când PSP-ul se deconectează).
 
+8. **Mod controller:** pe PSP apasă **SELECT**, apoi ține **SELECT + START** o secundă. Ecranul PSP-ului devine negru și te joci pe ecranul telefonului cu butoanele PSP-ului (dacă era pornit modul buzunar, telefonul se reaprinde singur). Încă o dată SELECT + START o secundă și revii la imagine pe PSP. Ca să stingi lumina PSP-ului, ține apăsat butonul lui de ecran (dacă modelul permite).
+
 **Mai puțin lag:**
 - Pe PSP: Settings → Power Save Settings → **WLAN Power Save → Off**.
-- În aplicație: **Calitate imagine** mai mică și/sau **Mărime imagine → Redusă** (mărimea se aplică la următoarea pornire a transmisiei).
+- Calitatea se reglează **automat**, ca fiecare imagine să rămână mică (~12 KB); setarea **Calitate imagine** e limita maximă.
+- **Mărime imagine → Redusă** arată mai clar la aceeași viteză (se aplică la următoarea pornire a transmisiei).
 - Pe PSP, **L + R + SELECT** arată viteza: imagini pe secundă, KB/s, cât durează decodarea (hardware sau software) și rețeaua.
 - PSP-ul încearcă singur decodarea hardware (Media Engine). La prima imagine o compară cu decodarea proprie și o folosește doar dacă iese corect.
 
@@ -95,6 +98,22 @@ Pe PSP, **L + R + SELECT** afișează viteza (imagini pe secundă). **HOME** în
 **Când termini:** oprește din notificare („Oprește”), apoi în aplicație apasă din nou **Ecran 16:9** ca să revii la ecranul normal.
 
 ---
+
+## Pe tabletă: PSP-ul doar ca controller
+
+Jocul rămâne pe ecranul tabletei, iar PSP-ul trimite doar butoanele. Nu se înregistrează ecranul.
+
+1. Pe tabletă instalează **PSP Stream** (fișierul `PSPStream.apk` din Releases), **Shizuku** din Magazin Play și Stardew Valley.
+2. **Shizuku** (o dată după fiecare repornire a tabletei):
+   - Setări → Despre tabletă → apasă de 7 ori pe **Număr versiune**.
+   - Conectează tableta la un Wi-Fi (cel de acasă sau hotspotul telefonului); depanarea wireless merge doar așa.
+   - În Shizuku: **Pornire prin depanare wireless**, apoi asociere, la fel ca pe telefon.
+3. Pornește **hotspotul tabletei**: 2,4 GHz, fără parolă.
+4. În PSP Stream: **Doar controller** trebuie să fie pornit (pe tabletă e pornit de la început). Apasă **Pornește controllerul** și permite Shizuku.
+5. Pe PSP: Settings → Network Settings → conexiune nouă la hotspotul tabletei. Apoi pornește PSP Stream, alege conexiunea și scrie codul (doar prima dată).
+6. PSP-ul arată „Mod controller” și se întunecă singur. Deschide Stardew pe tabletă și joacă-te.
+
+**Același cod pe telefon și tabletă:** pe tabletă apasă **Folosește codul de pe alt dispozitiv** și scrie codul din aplicația de pe telefon. Așa PSP-ul nu ți-l mai cere când schimbi între ele.
 
 ## Dacă ceva nu merge
 

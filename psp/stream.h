@@ -9,9 +9,15 @@
  *   phone -> "OK!!" + 8-byte session token             or "NO!!" (wrong code)
  *   then the PSP asks for each picture with one byte 'F', and the phone
  *   answers "PSF1" + uint32 little-endian length + JPEG (0 = unchanged).
+ *   'K' asks for an immediate empty answer (keep-alive); 'C' / 'V' tell the
+ *   phone that the PSP is now only a controller / shows pictures again.
+ *   In "only controller" mode (no screen recording) the phone answers every
+ *   'F' with "PSC1" + length 0: the PSP then acts only as a gamepad.
  *
  * UDP, port STREAM_UDP_PORT, about 60 times a second (16 bytes):
  *   'P', 2, uint32 LE buttons, analog X, analog Y, session token (8 bytes).
+ *   Bit 31 of the buttons marks a PSP combo (SELECT + something) that is
+ *   meant for this app, not for the game.
  *   The phone ignores packets without the current token.
  *
  * The pairing code (6 digits) is shown in the phone app and typed once on
@@ -28,6 +34,7 @@
 #define STREAM_TCP_PORT 38410
 #define STREAM_UDP_PORT 38411
 #define STREAM_MAX_FRAME (512 * 1024)
+#define STREAM_CONTROLLER_ONLY (-20)   /* stream_receive: "be only a gamepad" */
 
 typedef struct {
     int sock;
@@ -52,6 +59,10 @@ int stream_handshake(Stream *s, const char *code);
 
 /* Asks the phone for one more frame. Returns 0 on success. */
 int stream_request(Stream *s);
+
+/* Other one-byte messages: 'K' keep-alive (answered with length 0),
+   'C' controller mode on (no pictures wanted), 'V' pictures again. */
+int stream_command(Stream *s, char c);
 
 /* Waits for the next frame. Returns its length (0 = unchanged) or < 0. */
 int stream_receive(Stream *s);

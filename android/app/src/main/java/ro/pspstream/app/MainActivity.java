@@ -2,6 +2,7 @@ package ro.pspstream.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -16,12 +17,16 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -29,7 +34,7 @@ import android.widget.Toast;
 
 import rikka.shizuku.Shizuku;
 
-/** The phone app's only screen, laid out like an iOS settings page. */
+/** The app's only screen (phone or tablet), laid out like an iOS settings page. */
 public class MainActivity extends Activity {
 
     private static final int REQ_CAPTURE = 1;
@@ -48,8 +53,9 @@ public class MainActivity extends Activity {
 
     // views updated by refresh()
     private TextView codeView, shizukuValue, overlayValue, streamValue, pspValue, speedValue, padValue,
-            qualityValue, sizeValue, diagView, startButton;
-    private IosSwitch screenSwitch;
+            qualityValue, sizeValue, diagView, startButton, stepsView;
+    private IosSwitch screenSwitch, onlySwitch;
+    private boolean tablet;
 
     private volatile String screenInfo = "";
     private volatile boolean screenBusy;
@@ -83,6 +89,7 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences(StreamService.PREFS, MODE_PRIVATE);
         if (getActionBar() != null) getActionBar().hide();
         setupPalette();
+        tablet = StreamService.isTablet(this);
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -91,7 +98,8 @@ public class MainActivity extends Activity {
         TextView title = text("PSP Stream", 34, cText, Typeface.create("sans-serif", Typeface.BOLD));
         title.setPadding(dp(20), dp(12), dp(20), 0);
         page.addView(title);
-        TextView subtitle = text("Ecranul telefonului pe PSP, butoanele PSP-ului în joc.", 15, cText2, null);
+        TextView subtitle = text(tablet ? "Butoanele PSP-ului în jocul de pe tabletă."
+                : "Ecranul telefonului pe PSP, butoanele PSP-ului în joc.", 15, cText2, null);
         subtitle.setPadding(dp(20), dp(2), dp(20), dp(4));
         page.addView(subtitle);
 
@@ -115,6 +123,8 @@ public class MainActivity extends Activity {
             refresh();
             Toast.makeText(this, "Cod nou. Pe PSP apasă SELECT și introdu-l.", Toast.LENGTH_LONG).show();
         });
+        separator(codeCard);
+        actionRow(codeCard, "Folosește codul de pe alt dispozitiv", cBlue, v -> typeCode());
 
         // main button
         startButton = text("", 17, 0xFFFFFFFF, Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -139,15 +149,27 @@ public class MainActivity extends Activity {
         // settings
         sectionHeader(page, "SETĂRI");
         LinearLayout settings = card(page);
+        onlySwitch = switchRow(settings, "Doar controller", (sw, on) -> {
+            prefs.edit().putBoolean(StreamService.PREF_CONTROLLER_ONLY, on).apply();
+            if (StreamService.current != null) {
+                Toast.makeText(this, "Se aplică după ce oprești și pornești din nou.", Toast.LENGTH_LONG).show();
+            }
+            refresh();
+        });
+        separator(settings);
         screenSwitch = switchRow(settings, "Ecran 16:9", (sw, on) -> toggleScreen(on));
         separator(settings);
         qualityValue = valueRow(settings, "Calitate imagine", v -> cycleQuality());
         separator(settings);
         sizeValue = valueRow(settings, "Mărime imagine", v -> toggleSize());
-        footnote(page, "Ecran 16:9 face jocul să umple ecranul PSP-ului; pornește-l înainte să deschizi "
-                + "Stardew. O imagine mai mică sau o calitate mai mică înseamnă mai puțin lag. Mărimea se "
+        footnote(page, "Doar controller: PSP-ul trimite doar butoanele, iar jocul rămâne pe ecranul "
+                + (tablet ? "tabletei" : "telefonului") + "; ecranul nu se mai înregistrează și nu se "
+                + "transmite nimic spre PSP.\n\n"
+                + "Ecran 16:9 face jocul să umple ecranul PSP-ului; pornește-l înainte să deschizi "
+                + "Stardew. Calitatea se reglează singură ca să nu apară lag; setarea de aici e limita "
+                + "maximă. O imagine redusă arată mai clar la aceeași viteză. Mărimea se "
                 + "aplică la următoarea pornire a transmisiei.\n\nMod buzunar: din notificarea PSP Stream "
-                + "apasă „Mod buzunar”. Ecranul telefonului devine negru și ignoră atingerile; "
+                + "apasă „Mod buzunar”. Ecranul devine negru și ignoră atingerile; "
                 + "„Ecran normal” îl readuce.");
 
         // permissions
@@ -160,15 +182,8 @@ public class MainActivity extends Activity {
         // how to
         sectionHeader(page, "CUM SE FOLOSEȘTE");
         LinearLayout how = card(page);
-        TextView steps = text("1. Pornește hotspotul (2,4 GHz, fără parolă).\n"
-                + "2. Pornește Shizuku (o dată după fiecare repornire a telefonului).\n"
-                + "3. Opțional: Ecran 16:9.\n"
-                + "4. Deschide Stardew Valley, apoi revino aici.\n"
-                + "5. Pornește transmisia → „Permite accesul la o aplicație” → Stardew Valley.\n"
-                + "6. Pe PSP pornește PSP Stream (prima dată îți cere codul de mai sus).\n"
-                + "7. Întoarce-te în Stardew. Când vrei să pui telefonul în buzunar: notificare → „Mod buzunar”.\n\n"
-                + "Butoane: X = A, O = B, pătrat = X, triunghi = Y, L/R = LB/RB, START = Start, "
-                + "SELECT = Back, SELECT+L = LT, SELECT+R = RT.", 15, cText, null);
+        TextView steps = text(stepsText(), 15, cText, null);
+        stepsView = steps;
         steps.setLineSpacing(dp(3), 1f);
         steps.setPadding(dp(16), dp(12), dp(16), dp(12));
         how.addView(steps);
@@ -182,7 +197,11 @@ public class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(cBg);
-        scroll.addView(page);
+        // on a tablet the page stays a comfortable width, in the middle
+        int width = getResources().getConfiguration().screenWidthDp > 680
+                ? dp(640) : ViewGroup.LayoutParams.MATCH_PARENT;
+        scroll.addView(page, new FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER_HORIZONTAL));
         scroll.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
@@ -204,6 +223,41 @@ public class MainActivity extends Activity {
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
         }
+    }
+
+    private boolean controllerOnly() {
+        return prefs.getBoolean(StreamService.PREF_CONTROLLER_ONLY, tablet);
+    }
+
+    private static final String BUTTONS = "Butoane: X = A, O = B, pătrat = X, triunghi = Y, L/R = LB/RB, "
+            + "START = Start, SELECT = Back, SELECT+L = LT, SELECT+R = RT.";
+
+    private String stepsText() {
+        String dev = tablet ? "tabletei" : "telefonului";
+        if (controllerOnly()) {
+            return "1. Pornește hotspotul (2,4 GHz, fără parolă).\n"
+                    + "2. Pornește Shizuku (o dată după fiecare repornire a " + dev + ").\n"
+                    + "3. Apasă „Pornește controllerul”.\n"
+                    + "4. Pe PSP pornește PSP Stream (prima dată îți cere codul de mai sus). "
+                    + "PSP-ul intră singur în modul controller.\n"
+                    + "5. Deschide Stardew Valley și joacă-te cu butoanele PSP-ului.\n\n" + BUTTONS;
+        }
+        boolean pickApp = Build.VERSION.SDK_INT >= 34;   // older Android shares the whole screen
+        return "1. Pornește hotspotul (2,4 GHz, fără parolă).\n"
+                + "2. Pornește Shizuku (o dată după fiecare repornire a " + dev + ").\n"
+                + "3. Opțional: Ecran 16:9.\n"
+                + (pickApp
+                    ? "4. Deschide Stardew Valley, apoi revino aici.\n"
+                      + "5. Pornește transmisia → „Permite accesul la o aplicație” → Stardew Valley.\n"
+                    : "4. Pornește transmisia → „Începe acum” (se transmite tot ecranul).\n"
+                      + "5. Deschide Stardew Valley.\n")
+                + "6. Pe PSP pornește PSP Stream (prima dată îți cere codul de mai sus).\n"
+                + "7. " + (pickApp ? "Întoarce-te în Stardew. " : "")
+                + (tablet ? "Când vrei să lași tableta deoparte" : "Când vrei să pui telefonul în buzunar")
+                + ": notificare → „Mod buzunar”.\n"
+                + "8. Mod controller: pe PSP apasă SELECT, apoi ține SELECT + START o secundă. Ecranul PSP-ului "
+                + "devine negru și te joci " + StreamService.onDevice(this) + " cu butoanele PSP-ului. "
+                + "Încă o dată și revii.\n\n" + BUTTONS;
     }
 
     private void setupPalette() {
@@ -352,8 +406,10 @@ public class MainActivity extends Activity {
         boolean shizukuOk = Shell.hasPermission();
         setValue(shizukuValue, shizukuOk ? "Pornit" : shizuku ? "Permite ›" : "Nu rulează",
                 shizukuOk ? cGreen : shizuku ? cBlue : cOrange);
+        boolean only = controllerOnly();
         boolean overlay = Settings.canDrawOverlays(this);
-        setValue(overlayValue, overlay ? "Permis" : "Permite ›", overlay ? cGreen : cBlue);
+        if (only) setValue(overlayValue, "Nu e nevoie", cText2);
+        else setValue(overlayValue, overlay ? "Permis" : "Permite ›", overlay ? cGreen : cBlue);
 
         StreamService s = StreamService.current;
         if (s == null) {
@@ -363,20 +419,31 @@ public class MainActivity extends Activity {
             setValue(padValue, "—", cText2);
             diagView.setText(StreamService.lastError != null ? "⚠ " + StreamService.lastError : "");
         } else {
-            setValue(streamValue, "Pornită", cGreen);
-            setValue(pspValue, s.pspAddress != null ? "Conectat" : "Aștept…", s.pspAddress != null ? cGreen : cText2);
-            setValue(speedValue, s.pspAddress != null ? s.fps() + " img/s · " + s.kbps() + " KB/s" : "—", cText2);
+            setValue(streamValue, s.controllerOnly ? "Pornită (doar butoane)" : "Pornită", cGreen);
+            setValue(pspValue, s.pspAddress == null ? "Aștept…" : s.controllerMode ? "Mod controller" : "Conectat",
+                    s.pspAddress != null ? cGreen : cText2);
+            setValue(speedValue, s.pspAddress != null && !s.controllerMode && !s.controllerOnly
+                    ? s.fps() + " img/s · " + s.kbps() + " KB/s · calitate " + s.currentQuality() : "—", cText2);
             setValue(padValue, s.inputRate() > 0 ? "Merg" : (s.pspAddress != null ? s.padStatus : "—"),
                     s.inputRate() > 0 ? cGreen : cText2);
             diagView.setText(s.networkDiagnostics());
         }
 
-        startButton.setText(s == null ? "Pornește transmisia" : "Oprește transmisia");
+        startButton.setText(s == null ? (only ? "Pornește controllerul" : "Pornește transmisia")
+                : (s.controllerOnly ? "Oprește controllerul" : "Oprește transmisia"));
         styleButton(startButton, s == null ? cBlue : cRed);
 
         if (!screenBusy) screenSwitch.setChecked(isScreen169(), false);
         screenSwitch.setEnabled(shizukuOk && !screenBusy);
         screenSwitch.setAlpha(shizukuOk ? 1f : 0.4f);
+        onlySwitch.setChecked(only, false);
+        for (TextView v : new TextView[] {qualityValue, sizeValue}) {   // only for pictures
+            View r = (View) v.getParent();
+            r.setEnabled(!only);
+            r.setAlpha(only ? 0.4f : 1f);
+        }
+        String steps = stepsText();
+        if (!steps.contentEquals(stepsView.getText())) stepsView.setText(steps);
         setValue(qualityValue, QUALITY_NAMES[qualityIndex()] + " ›", cText2);
         setValue(sizeValue, (prefs.getBoolean(StreamService.PREF_REDUCED, false) ? "Redusă" : "Normală") + " ›",
                 cText2);
@@ -407,7 +474,7 @@ public class MainActivity extends Activity {
     }
 
     private void askOverlay() {
-        if (Settings.canDrawOverlays(this)) return;
+        if (controllerOnly() || Settings.canDrawOverlays(this)) return;
         startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:" + getPackageName())));
     }
@@ -450,8 +517,55 @@ public class MainActivity extends Activity {
             handler.postDelayed(this::refresh, 300);
             return;
         }
+        if (controllerOnly()) {                    // no screen recording at all
+            startForegroundService(new Intent(this, StreamService.class)
+                    .setAction(StreamService.ACTION_START)
+                    .putExtra(StreamService.EXTRA_CONTROLLER_ONLY, true));
+            if (!Shell.hasPermission()) {
+                Toast.makeText(this, "Pornește Shizuku, altfel butoanele nu ajung în joc.", Toast.LENGTH_LONG).show();
+            }
+            handler.postDelayed(this::refresh, 500);
+            return;
+        }
         MediaProjectionManager mpm = getSystemService(MediaProjectionManager.class);
         startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE);
+    }
+
+    /** Lets the user type the code of their other phone or tablet, so the PSP knows both. */
+    private void typeCode() {
+        EditText e = new EditText(this);
+        e.setInputType(InputType.TYPE_CLASS_NUMBER);
+        e.setFilters(new InputFilter[] {new InputFilter.LengthFilter(6)});
+        e.setHint("6 cifre");
+        e.setGravity(Gravity.CENTER);
+        e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(dp(24), dp(8), dp(24), 0);
+        box.addView(e);
+        new AlertDialog.Builder(this)
+                .setTitle("Codul de pe celălalt dispozitiv")
+                .setMessage("Scrie codul afișat în PSP Stream pe celălalt telefon sau tabletă. Cu același "
+                        + "cod pe amândouă, PSP-ul nu ți-l mai cere când schimbi între ele.")
+                .setView(box)
+                .setNegativeButton("Anulează", null)
+                .setPositiveButton("Folosește", (d, which) -> {
+                    String c = e.getText().toString().trim();
+                    if (!c.matches("[0-9]{6}")) {
+                        Toast.makeText(this, "Codul are 6 cifre.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    if (Pairing.tooSimple(c)) {
+                        Toast.makeText(this, "Codul e prea ușor de ghicit. Apasă „Cod nou” pe celălalt "
+                                + "dispozitiv și scrie-l pe acela.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Pairing.setCode(this, c);
+                    StreamService s = StreamService.current;
+                    if (s != null) s.setPairingCode(c);
+                    refresh();
+                    Toast.makeText(this, "Gata, același cod pe amândouă.", Toast.LENGTH_LONG).show();
+                })
+                .show();
     }
 
     @Override
